@@ -1465,6 +1465,17 @@ def _(e):
     expect(re.fullmatch(r"\d+\.\d+\.\d+\n", r[1]), r[1])
 
 
+@test("cli: a reader that closes the pipe early (| head -1): exit 141, no traceback")
+def _(e):
+    rd, wr = os.pipe()
+    os.close(rd)
+    p = subprocess.run([GHB, "show", "3"], stdout=wr, stderr=subprocess.PIPE, cwd=e.work, env=e.env())
+    os.close(wr)
+    err = p.stderr.decode()
+    expect(p.returncode == 141, f"exit {p.returncode}: {err}")
+    expect("Traceback" not in err and "Exception ignored" not in err, err)
+
+
 @test("cli: runs isolated: a json.py in the folder and PYTHONPATH are not loaded")
 def _(e):
     with open(os.path.join(e.work, "json.py"), "w") as f:

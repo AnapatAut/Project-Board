@@ -1,6 +1,7 @@
 """Command line of gh-board. See README.md."""
 
 import argparse
+import os
 import sys
 import traceback
 
@@ -136,6 +137,17 @@ def main(argv=None):
             for line in str(e.details).rstrip("\n").split("\n"):
                 print(f"  {line}", file=sys.stderr)
         return e.code
+    except BrokenPipeError:
+        # The reader went away (e.g. `gh-board list | head -1`): stop quietly, 141 like SIGPIPE.
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+        except OSError:
+            pass
+        if ops.WRITE_SENT:
+            print("gh-board: output cut off after a write: run gh-board show/check to see it",
+                  file=sys.stderr)
+        return 141
     except KeyboardInterrupt:
         if ops.WRITE_SENT:
             print("gh-board: stopped after a write was sent: outcome unknown: run gh-board check",

@@ -104,8 +104,10 @@ error · 3 safeguard stop · 4 a write whose outcome is unknown: run `gh-board c
   mistakes, not a session that sets out to go around gh-board. Claude Code deny rules for raw
   `gh api graphql` and `gh project` commands help against accidents only (prefix matching).
 - Items with over 50 field values, and Projects with over 50 fields, are refused, not guessed.
-- A Project workflow that sets fields itself (e.g. Status on "item added") can race gh-board's
-  writes; keep such workflows off on these boards.
+- GitHub's default workflow "Item added to project" sets Status Todo on each new item. In the
+  live test it ran before `add` set In Progress (3 of 3 adds kept In Progress after 10 s); if it
+  ever ran after, `check` shows it ("Todo but has an Owner line"). Turning that workflow off
+  in the Project's settings removes the race.
 - The config, never list, lock and log are found through `$HOME`.
 
 ## Tests

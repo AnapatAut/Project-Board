@@ -242,6 +242,10 @@
 -     if set(opts) != {"Todo", "In Progress", "Done"}:
 +     if not {"Todo", "In Progress", "Done"} <= set(opts):
 
+@ ghboard/cli.py | closes the pipe early
+-     except BrokenPipeError:
++     except ZeroDivisionError:
+
 @ bin/gh-board | runs isolated
 - #!/usr/bin/python3 -I
 + #!/usr/bin/python3
