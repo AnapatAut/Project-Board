@@ -1,0 +1,130 @@
+# gh-board
+
+Safe, repeatable steps for planning boards kept as **draft items in a GitHub Project (v2)**,
+each with its own **ID** number field (GitHub gives drafts no number), a **Status** (Todo, In
+Progress, Done) and an **Order** (1 = next). Several agent sessions can use one board: gh-board
+takes each ID under a lock, writes through a fixed set of checks, and reads every write back.
+
+Python 3 (standard library only), calling `gh api graphql` (gh does the login). Linux.
+
+## The board rules it enforces
+
+- Items are draft items; never converted, archived or deleted. Done items stay on the board.
+  An item that is not needed is set Done with a line saying so (it keeps its ID).
+- **ID**: set once when the item is added, = highest ID + 1 (gaps are never reused); never
+  changed, except by `check` when two items share one (the newer gets the next free ID).
+  Refer to items as "item N" (not "#N", which links issues in GitHub text).
+- **Order**: only on Todo and In Progress items; cleared on Done; gaps are fine.
+- **Owner**: an In Progress item's body starts with
+  `Owner: session NAME (MACHINE, NOTE). Others read only.` Only that session writes the item
+  (it says who it is with `--as NAME`); it removes the line when it sets Done or stops, or hands
+  the item over. A stale Owner line is cleared by Aut (`--aut-override`, logged). Only line 1
+  may start with `Owner:`: a body with such a line further down is never written (stripping
+  line 1 would make it the owner). A CRLF line end (web page) is fine.
+- A body is at most 65,000 characters (link a file for longer text); no control or bidi
+  characters.
+
+## Safeguards (every command; not optional)
+
+1. **Project check** on every answer from GitHub: gh is logged in as the config's owner, and
+   that owner's Project N has the config's id, number and title and is **not public** (a public
+   Project stops every command: `STOP: the Project is public; every draft is exposed`). Writes
+   also need it open and updatable.
+2. **Item check** before every write: the item (read fresh) belongs to the config's Project, is
+   a draft item and is not archived. An item id is global, so a wrong one could reach another
+   Project: it is refused (exit 3).
+3. **Owner check**: a write to an item whose Owner line names another session is refused,
+   unless `--as` is that session, or `--aut-override` (logged).
+4. **Repo scope**: a board is bound to one repo; gh-board works on the board of the git repo of
+   the current folder. Another board is refused unless `--aut-override` (logged).
+5. **Only four mutations exist in the code**: add a draft, set a field, clear a field, update a
+   draft's body. Delete, archive and convert cannot be sent.
+6. **Writes are sent once, never retried**, and read back: the result says exactly what landed.
+   A write that got no answer (502, timeout) and does not show yet may still land: exit 4, not
+   1. Once an `add` has landed, any later failure is exit 4 (a rerun would add it twice).
+   Reads are retried on 502s, timeouts and rate limits (3 more tries).
+7. **A lock per board** (flock, `~/.local/state/gh-board/<board>.lock`): writes on one machine
+   queue. An **audit log** of every write and its result: `~/.local/state/gh-board/<board>.log`.
+8. **Never list**: `~/.config/gh-board/never.json`, e.g. `[1, 2]`: Projects no config or init
+   may use (so no board may be named `never`).
+9. **gh gets an allowlist of environment variables** (home, path, locale, its login, keyring,
+   proxy and certificates): no `GH_DEBUG`/`DEBUG`/`GODEBUG` (they print HTTP traffic), no
+   `GH_HOST`. Requests go on stdin (`gh api graphql --input -`), never as `-f`/`-F` arguments.
+10. **Text from GitHub is shown safely**: `list` and `show` print control, bidi and separator
+    characters as `\xNN`/`\uNNNN`, so an escape sequence in a title cannot drive the terminal.
+
+## Config (local only, never in a repo)
+
+`~/.config/gh-board/<board>.json`, mode 600:
+
+```json
+{"owner": "Login", "number": 3, "title": "Project title", "repo": "Login/Repo",
+ "project": "PVT_…",
+ "status": {"field": "PVTSSF_…", "Todo": "…", "In Progress": "…", "Done": "…"},
+ "order": "PVTF_…", "id": "PVTF_…"}
+```
+
+`gh-board init BOARD --number N` reads these ids from GitHub (it only reads), shows the file
+and writes it only after a `y` typed on the terminal (not a pipe: a guard against accidents,
+not against a session that fakes a terminal). It refuses a public Project, one on the
+never list, an existing config, and a Project without exactly: Status (single select: Todo, In
+Progress, Done), ID (number), Order (number). `--print` only shows it; `--repo Owner/Name` if
+the folder's origin is not the repo.
+
+## Commands
+
+ITEM is `N`, `"item N"` or a `PVTI_…` id. Common options: `--board NAME` (default: the board
+of this folder's repo), `--as NAME` (this session), `--aut-override`.
+
+| command | what it does |
+|---|---|
+| `list` | every item (archived ones too, marked), by Status, then Order: `item N  Status  Order  title` |
+| `show ITEM` | title, Status, Order, `body-sha256`, body |
+| `add --title T --body-file F [--status Todo\|"In Progress"] [--order N] [--machine M] [--note T]` | under the lock: next ID, add the draft, set ID/Status/Order, read back, then the ID part of check; prints `item N  PVTI_…`. In Progress needs `--as` and writes the Owner line. `--body-file -` reads stdin |
+| `status ITEM Todo\|"In Progress"` | In Progress needs `--as` and writes the Owner line; Todo removes it (the owner stops). Done: use `done` |
+| `order ITEM N` / `order ITEM --clear` | only Todo/In Progress items get an Order |
+| `owner ITEM --set NAME` / `--hand-to NAME` / `--clear` | claim an ownerless In Progress item; the owner hands over or clears |
+| `done ITEM [--not-needed REASON]` | Status Done, Order cleared, Owner line removed, in one write; `--not-needed` puts `Not needed: REASON` first |
+| `edit ITEM --body-file F --since SHA` | replace the body only if its sha256 is still SHA (from `show`); else refused and both shown. The Owner line cannot change through edit |
+| `check [--dry-run]` | the board rules: duplicate ID (newer gets the next ID), missing ID (next ID, oldest first), Order on Done (cleared) are fixed; a gap, no Status, an Owner line on Done/Todo, a malformed Owner line, an archived or non-draft item, a broken ID or Order are reported. Notes (no effect on the exit): In Progress without owner, no `Links:` line |
+
+## Exit codes
+
+0 ok · 1 refused, problems found, or a write that surely did not happen · 2 usage or config
+error · 3 safeguard stop · 4 a write whose outcome is unknown: run `gh-board check` first.
+
+## Known limits
+
+- The lock queues sessions on one machine. A session on another machine can take the same ID
+  at the same moment; `add` runs the ID check right after and the newer item is renumbered
+  (it prints the final number).
+- GitHub has no conditional write: `edit --since` re-reads the body just before writing, which
+  leaves about a second in which another write can slip in.
+- A token with the `project` scope reaches every Project of its user; the safeguards above stop
+  mistakes, not a session that sets out to go around gh-board. Claude Code deny rules for raw
+  `gh api graphql` and `gh project` commands help against accidents only (prefix matching).
+- Items with over 50 field values, and Projects with over 50 fields, are refused, not guessed.
+- A Project workflow that sets fields itself (e.g. Status on "item added") can race gh-board's
+  writes; keep such workflows off on these boards.
+- The config, never list, lock and log are found through `$HOME`.
+
+## Tests
+
+```
+tests/gate.sh        everything below; exit 0 only if all pass
+tests/run.py         the tests, against tests/fake-gh (never GitHub); GHB_ONLY=REGEX for some
+tests/mutate.py      each mutant in tests/mutants.txt weakens a safeguard; its test must fail
+tests/privacy.sh     the privacy checker's own tests
+```
+
+The fake gh answers from a JSON board state (`state.json` next to the folder of its `gh` link)
+and records anything gh-board must never do (another mutation, gh called another way, GH_DEBUG
+or GH_HOST passed on); every test also checks that the other
+Projects in the state were not touched. Each test runs with a temporary HOME and the real gh
+logged out (empty GH_CONFIG_DIR), so a test cannot reach a real board.
+
+## Privacy
+
+`tools/privacy-check.sh` with `tools/privacy-rules` and the local list `.git/privacy-local`
+(never committed) refuses commits and pushes that name a machine, a user, a session, an email
+or a real Project/item id. Install the hooks once per clone: `tools/install-hooks.sh`.

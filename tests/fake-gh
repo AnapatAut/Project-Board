@@ -1,0 +1,387 @@
+#!/usr/bin/python3 -I
+"""A fake `gh` for the tests: answers gh-board's GraphQL calls from a JSON board state on disk,
+so no test ever reaches GitHub. Put a link named `gh` to it first on PATH.
+
+  The state: ../state.json next to the folder of the `gh` link (gh-board passes gh only an
+  allowlist of environment variables, so the fake cannot be told by one). It holds projects,
+  items, faults and "delay" (seconds to sleep before each answer, outside the lock: races);
+  updated in place under a lock (<file>.lock). Every call is appended to <file>.calls.
+
+It behaves like GitHub where gh-board depends on it (checked against the live schema):
+items() lists only NOT_ARCHIVED items unless archivedStates says otherwise; fieldValues(first:N)
+pages; a GraphQL error is {"errors": […]} on stdout with exit 1; a draft id (DI_) is global,
+so updateProjectV2DraftIssue reaches a draft in any Project; a field update checks the item is
+in the given Project. Anything gh-board must never do (another mutation, a -f/-F argument, a
+request not on stdin, GH_DEBUG set) is recorded in state["violations"], which every test checks.
+
+Faults: state["faults"] is a list of {"op": KEY, "nth": N, "mode": M, ...}; KEY is the
+operation name (BoardRead, ItemRead, InitRead) or "Write:<first mutation>"; nth counts that
+key's calls from 1 (default: the next call); times: how many calls (default 1). Modes:
+  502          HTTP 502, nothing done          502-after   done, then HTTP 502
+  timeout      sleeps 60 s (gh-board's timeout kills it)
+  error        a GraphQL error (FORBIDDEN), nothing done
+  partial      a Write: the first "k" mutations done, the rest answer an error
+  garbage      not JSON, exit 0
+  silent       answers ok ({"data": {}}), does nothing (GitHub dropping a write)
+  502-late     HTTP 502 now; the write is done at the start of the call after the next one
+               (it lands after gh-board's read back)
+  inject       change the state first (see _inject), then answer normally
+"""
+
+import fcntl
+import json
+import os
+import re
+import sys
+import time
+
+STATE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(sys.argv[0]))), "state.json")
+
+
+def die(msg, code=1):
+    sys.stderr.write(f"gh: {msg}\n")
+    sys.exit(code)
+
+
+def load():
+    with open(STATE) as f:
+        return json.load(f)
+
+
+def save(st):
+    tmp = STATE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(st, f, indent=1)
+    os.replace(tmp, STATE)
+
+
+def violation(st, text):
+    st.setdefault("violations", []).append(text)
+
+
+# -- the board model ----------------------------------------------------------------------
+
+def projects(st):
+    return st["projects"]
+
+
+def find_item(st, pvti):
+    for p in projects(st):
+        for it in p["items"]:
+            if it["id"] == pvti:
+                return p, it
+    return None, None
+
+
+def find_draft(st, di):
+    for p in projects(st):
+        for it in p["items"]:
+            if it.get("draft") and it["draft"]["id"] == di:
+                return p, it
+    return None, None
+
+
+def field(p, fid):
+    for f in p["fields"]:
+        if f["id"] == fid:
+            return f
+    return None
+
+
+def item_node(p, it, fv_first):
+    vals = []
+    for fid, v in it.get("values", {}).items():
+        f = field(p, fid)
+        if f is None:
+            continue
+        if f["dataType"] == "NUMBER":
+            vals.append({"__typename": "ProjectV2ItemFieldNumberValue", "number": v, "field": {"id": fid}})
+        elif f["dataType"] == "SINGLE_SELECT":
+            vals.append({"__typename": "ProjectV2ItemFieldSingleSelectValue", "optionId": v, "field": {"id": fid}})
+    # GitHub lists the Title value too, and other fields' values: fields gh-board does not select.
+    vals.insert(0, {"__typename": "ProjectV2ItemFieldTextValue"})
+    vals.extend({"__typename": "ProjectV2ItemFieldTextValue"} for _ in range(it.get("extra_values", 0)))
+    if it.get("type", "DRAFT_ISSUE") == "DRAFT_ISSUE":
+        content = {"__typename": "DraftIssue", "id": it["draft"]["id"],
+                   "title": it["draft"]["title"], "body": it["draft"]["body"]}
+    else:
+        content = {"__typename": "Issue"}
+    return {
+        "__typename": "ProjectV2Item", "id": it["id"], "type": it.get("type", "DRAFT_ISSUE"),
+        "isArchived": it.get("archived", False), "createdAt": it["createdAt"],
+        "project": {"id": p["id"]}, "content": content,
+        "fieldValues": {"pageInfo": {"hasNextPage": len(vals) > fv_first}, "nodes": vals[:fv_first]},
+    }
+
+
+def project_head(p):
+    return {"id": p["id"], "number": p["number"], "title": p["title"], "public": p.get("public", False),
+            "closed": p.get("closed", False), "viewerCanUpdate": p.get("viewerCanUpdate", True)}
+
+
+def viewer_project(st, number):
+    for p in projects(st):
+        if p["owner"] == st["viewer"] and p["number"] == number:
+            return p
+    return None
+
+
+# -- operations ----------------------------------------------------------------------------
+
+def no_project(v):
+    return [{"type": "NOT_FOUND", "path": ["viewer", "projectV2"],
+             "message": f"Could not resolve to a ProjectV2 with the number {v['number']}."}]
+
+
+def op_board_read(st, q, v):
+    m = re.search(r"items\(([^)]*)\)", q)
+    args = m.group(1) if m else ""
+    first = int(re.search(r"first:(\d+)", args).group(1)) if "first:" in args else 100
+    states = ["NOT_ARCHIVED"]
+    m2 = re.search(r"archivedStates:\[([A-Z_,\s]*)\]", args)
+    if m2:
+        states = [s.strip() for s in m2.group(1).split(",") if s.strip()]
+    fv = re.search(r"fieldValues\(first:(\d+)\)", q)
+    fv_first = int(fv.group(1)) if fv else 0
+    p = viewer_project(st, v["number"])
+    if p is None:
+        return {"viewer": {"login": st["viewer"], "projectV2": None}}, no_project(v)
+    items = [it for it in p["items"]
+             if ("ARCHIVED" if it.get("archived") else "NOT_ARCHIVED") in states]
+    start = int(v["after"]) if v.get("after") else 0
+    page = items[start:start + first]
+    end = start + len(page)
+    head = project_head(p)
+    head["items"] = {"totalCount": len(items),
+                     "pageInfo": {"hasNextPage": end < len(items), "endCursor": str(end) if page else None},
+                     "nodes": [item_node(p, it, fv_first) for it in page]}
+    return {"viewer": {"login": st["viewer"], "projectV2": head}}, None
+
+
+def op_item_read(st, q, v):
+    p = viewer_project(st, v["number"])
+    fv = re.search(r"fieldValues\(first:(\d+)\)", q)
+    fv_first = int(fv.group(1)) if fv else 0
+    errors = [] if p else no_project(v)
+    ip, it = find_item(st, v["item"])
+    node = None
+    if it is None:
+        dp, dit = find_draft(st, v["item"])
+        if dit is not None:
+            node = {"__typename": "DraftIssue"}
+        else:
+            errors.insert(0, {"type": "NOT_FOUND", "message": f"Could not resolve to a node with the global id of '{v['item']}'"})
+    else:
+        node = item_node(ip, it, fv_first)
+    return {"viewer": {"login": st["viewer"], "projectV2": project_head(p) if p else None},
+            "node": node}, errors or None
+
+
+def op_init_read(st, q, v):
+    p = viewer_project(st, v["number"])
+    if p is None:
+        return {"viewer": {"login": st["viewer"], "projectV2": None}}, no_project(v)
+    head = project_head(p)
+    nodes = []
+    for f in p["fields"]:
+        n = {"__typename": "ProjectV2SingleSelectField" if f["dataType"] == "SINGLE_SELECT" else "ProjectV2Field",
+             "id": f["id"], "name": f["name"], "dataType": f["dataType"]}
+        if f["dataType"] == "SINGLE_SELECT":
+            n["options"] = f["options"]
+        nodes.append(n)
+    head["fields"] = {"pageInfo": {"hasNextPage": False}, "nodes": nodes}
+    return {"viewer": {"login": st["viewer"], "projectV2": head}}, None
+
+
+def mutate(st, name, inp):
+    """One mutation: (payload, error text or None)."""
+    if name == "addProjectV2DraftIssue":
+        p = next((p for p in projects(st) if p["id"] == inp.get("projectId")), None)
+        if p is None:
+            return None, "NOT_FOUND: no such project"
+        st["counter"] = st.get("counter", 1000) + 1
+        n = st["counter"]
+        it = {"id": f"PVTI_n{n}", "createdAt": f"2026-11-26T12:{n // 60 % 60:02d}:{n % 60:02d}Z",
+              "draft": {"id": f"DI_n{n}", "title": inp["title"], "body": inp.get("body", "")},
+              "values": {}}
+        p["items"].append(it)
+        return {"projectItem": {"id": it["id"]}}, None
+    if name in ("updateProjectV2ItemFieldValue", "clearProjectV2ItemFieldValue"):
+        p = next((p for p in projects(st) if p["id"] == inp.get("projectId")), None)
+        if p is None:
+            return None, "NOT_FOUND: no such project"
+        it = next((i for i in p["items"] if i["id"] == inp.get("itemId")), None)
+        if it is None:
+            return None, "NOT_FOUND: the item is not in this project"
+        f = field(p, inp.get("fieldId"))
+        if f is None:
+            return None, "NOT_FOUND: no such field in this project"
+        if name == "clearProjectV2ItemFieldValue":
+            it.setdefault("values", {}).pop(f["id"], None)
+            return {"clientMutationId": None}, None
+        val = inp.get("value") or {}
+        if f["dataType"] == "NUMBER":
+            if not isinstance(val.get("number"), (int, float)):
+                return None, "INVALID: a number field takes value.number"
+            it.setdefault("values", {})[f["id"]] = float(val["number"])
+        elif f["dataType"] == "SINGLE_SELECT":
+            oid = val.get("singleSelectOptionId")
+            if oid not in [o["id"] for o in f["options"]]:
+                return None, "INVALID: no such option"
+            it.setdefault("values", {})[f["id"]] = oid
+        return {"clientMutationId": None}, None
+    if name == "updateProjectV2DraftIssue":
+        p, it = find_draft(st, inp.get("draftIssueId"))
+        if it is None:
+            return None, "NOT_FOUND: no such draft"
+        if "body" in inp:
+            it["draft"]["body"] = inp["body"]
+        if "title" in inp:
+            it["draft"]["title"] = inp["title"]
+        return {"draftIssue": {"id": it["draft"]["id"]}}, None
+    violation(st, f"forbidden mutation {name}")
+    return None, f"fake: mutation {name} is not allowed in tests"
+
+
+def op_write(st, q, v, partial_k=None):
+    calls = re.findall(r"\b(m\d+): (\w+)\(input:\$(i\d+)\)", q)
+    data, errors = {}, []
+    for n, (alias, name, var) in enumerate(calls):
+        if partial_k is not None and n >= partial_k:
+            data[alias] = None
+            errors.append({"type": "INTERNAL", "message": f"fake: {name} failed"})
+            continue
+        payload, err = mutate(st, name, v.get(var, {}))
+        data[alias] = payload
+        if err:
+            errors.append({"type": err.split(":")[0], "message": err})
+    return data, errors
+
+
+def _inject(st, spec):
+    if "set_body" in spec:
+        _, it = find_item(st, spec["set_body"]["item"])
+        it["draft"]["body"] = spec["set_body"]["body"]
+    if "add_item" in spec:
+        p = next(p for p in projects(st) if p["id"] == spec["add_item"]["project"])
+        p["items"].insert(spec["add_item"].get("at", len(p["items"])), spec["add_item"]["item"])
+    if "set_value" in spec:
+        _, it = find_item(st, spec["set_value"]["item"])
+        it.setdefault("values", {})[spec["set_value"]["field"]] = spec["set_value"]["value"]
+    if "set_public" in spec:
+        for p in projects(st):
+            if p["id"] == spec["set_public"]["project"]:
+                p["public"] = spec["set_public"]["public"]
+
+
+def main():
+    if not os.path.exists(STATE):
+        die(f"fake: no state at {STATE}", 2)
+    args = sys.argv[1:]
+    raw = sys.stdin.read()
+    delay = float(load().get("delay", 0))
+    if delay:
+        time.sleep(delay)
+    with open(STATE + ".lock", "w") as lk:
+        fcntl.flock(lk, fcntl.LOCK_EX)
+        st = load()
+        rec = {"args": args}
+        if args != ["api", "graphql", "--input", "-"]:
+            violation(st, f"gh called with {args}")
+            save(st)
+            die("fake: only `gh api graphql --input -` is answered", 2)
+        for var in ("GH_DEBUG", "DEBUG", "GODEBUG", "GH_HOST", "GH_ENTERPRISE_TOKEN", "GH_PAGER"):
+            if var in os.environ:
+                violation(st, f"{var} reached gh")
+        # A late write (502-late): done once its delay of calls has passed.
+        late = []
+        for p in st.get("late", []):
+            if p["wait"] > 0:
+                p["wait"] -= 1
+                late.append(p)
+            else:
+                op_write(st, p["query"], p["variables"])
+        st["late"] = late
+        try:
+            req = json.loads(raw)
+            q, v = req["query"], req.get("variables") or {}
+        except (ValueError, KeyError, TypeError):
+            violation(st, "request is not a JSON {query, variables}")
+            save(st)
+            die("fake: bad request")
+        m = re.match(r"\s*(query|mutation)\s+(\w+)", q)
+        opname = m.group(2) if m else "?"
+        key = opname
+        if opname == "Write":
+            first = re.search(r"\bm0: (\w+)\(", q)
+            key = "Write:" + (first.group(1) if first else "?")
+        rec.update(op=opname, key=key, variables=v)
+        if opname == "Write":
+            rec["mutations"] = re.findall(r"\bm\d+: (\w+)\(", q)
+        with open(STATE + ".calls", "a") as cf:
+            cf.write(json.dumps(rec) + "\n")
+        counters = st.setdefault("counters", {})
+        counters[key] = counters.get(key, 0) + 1
+        fault = None
+        for f in st.get("faults", []):
+            if f["op"] != key or f.get("times", 1) <= 0:
+                continue
+            if "nth" in f and counters[key] < f["nth"]:
+                continue
+            fault = f
+            f["times"] = f.get("times", 1) - 1
+            break
+        mode = fault["mode"] if fault else None
+        if mode == "inject":
+            _inject(st, fault["inject"])
+        if mode == "timeout":
+            save(st)
+            fcntl.flock(lk, fcntl.LOCK_UN)
+            time.sleep(60)
+            die("fake: timeout")
+        if mode == "502":
+            save(st)
+            die("HTTP 502: Bad Gateway (https://api.github.com/graphql)")
+        if mode == "502-late":
+            st.setdefault("late", []).append({"query": q, "variables": v, "wait": 1})
+            save(st)
+            die("HTTP 502: Bad Gateway (https://api.github.com/graphql)")
+        if mode == "error":
+            save(st)
+            sys.stdout.write(json.dumps({"data": None, "errors": [{"type": "FORBIDDEN", "message": "fake refusal"}]}))
+            die("fake refusal")
+        if mode == "silent":
+            save(st)
+            sys.stdout.write(json.dumps({"data": {}}))
+            sys.exit(0)
+        if mode == "garbage":
+            save(st)
+            sys.stdout.write("<html>not json</html>")
+            sys.exit(0)
+
+        errors = None
+        if opname == "BoardRead":
+            data, errors = op_board_read(st, q, v)
+        elif opname == "ItemRead":
+            data, errors = op_item_read(st, q, v)
+        elif opname == "InitRead":
+            data, errors = op_init_read(st, q, v)
+        elif opname == "Write":
+            data, errors = op_write(st, q, v, fault.get("k") if mode == "partial" else None)
+        else:
+            violation(st, f"unknown operation {opname}")
+            save(st)
+            die(f"fake: unknown operation {opname}")
+        save(st)
+    if mode == "502-after":
+        die("HTTP 502: Bad Gateway (https://api.github.com/graphql)")
+    resp = {"data": data}
+    if errors:
+        resp["errors"] = errors
+        sys.stdout.write(json.dumps(resp))
+        die("; ".join(e["message"] for e in errors))
+    sys.stdout.write(json.dumps(resp))
+
+
+if __name__ == "__main__":
+    main()

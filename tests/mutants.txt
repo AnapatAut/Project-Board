@@ -1,0 +1,303 @@
+# Mutants for tests/mutate.py: each is a change that weakens a safeguard; the named test
+# (a substring of its name in tests/run.py) must FAIL with it. Format, one mutant per block:
+#   @ <file> | <test name>
+#   - <text, found exactly once in the file>
+#   + <its replacement>
+
+@ ghboard/gh.py | gh.build_write refuses any mutation but the four
+-     "updateProjectV2DraftIssue": ("UpdateProjectV2DraftIssueInput!", "draftIssue{id}"),
++     "updateProjectV2DraftIssue": ("UpdateProjectV2DraftIssueInput!", "draftIssue{id}"), "deleteProjectV2Item": ("DeleteProjectV2ItemInput!", "deletedItemId"),
+
+@ ghboard/gh.py | GH_DEBUG, DEBUG, GODEBUG, GH_HOST never reach gh
+-     env = {k: v for k, v in os.environ.items() if k in _KEEP_ENV}
++     env = {k: v for k, v in os.environ.items() if k in _KEEP_ENV or k.startswith(("GH", "GO", "DEBUG"))}
+
+@ ghboard/gh.py | a read is retried after a 502
+- READ_RETRIES = 3
++ READ_RETRIES = 0
+
+@ ghboard/gh.py | a GraphQL refusal on a read is not retried
+-             if not e.transient or tries >= READ_RETRIES:
++             if tries >= READ_RETRIES:
+
+@ ghboard/gh.py | a read that hangs is killed
+-             input=body.encode(), capture_output=True, timeout=_timeout(), env=_env(),
++             input=body.encode(), capture_output=True, timeout=None, env=_env(),
+
+@ ghboard/board.py | a public Project: STOP message
+-         if p.get("public") is not False:
++         if p.get("public") is True and False:
+
+@ ghboard/board.py | id, title or number not the config's
+-         if got != want:
++         if got[1] != want[1]:
+
+@ ghboard/board.py | gh logged in as another user
+-         if not isinstance(login, str) or login.lower() != c["owner"].lower():
++         if not isinstance(login, str):
+
+@ ghboard/board.py | a closed Project or no update right
+-             if p.get("closed") is not False:
++             if False:
+
+@ ghboard/board.py | a closed Project or no update right
+-             if p.get("viewerCanUpdate") is not True:
++             if False:
+
+@ ghboard/board.py | an item of another Project (#1) by its PVTI id
+-         if it.project_id != self.cfg["project"]:
++         if False:
+
+@ ghboard/board.py | another user's item, an Issue item, an archived item
+-         if it.type != "DRAFT_ISSUE" or not it.draft_id:
++         if False:
+
+@ ghboard/board.py | another user's item, an Issue item, an archived item
+-         if it.archived:
++         if False:
+
+@ ghboard/board.py | list: archived items are read too
+-   items(first:100,after:$after,archivedStates:[ARCHIVED,NOT_ARCHIVED]){{totalCount
++   items(first:100,after:$after){{totalCount
+
+@ ghboard/board.py | board changing between pages
+-             if len(items) == total and len({i.pvti for i in items}) == total:
++             if True:
+
+@ ghboard/board.py | item over 50 field values
+-             if fv["pageInfo"]["hasNextPage"]:
++             if False:
+
+@ ghboard/board.py | the Project turns public between the read and the item check
+-         self.check_project(d.get("viewer"), for_write)
+-         return self.check_item(d.get("node"), pvti)
++         return self.check_item(d.get("node"), pvti)
+
+@ ghboard/board.py | an ID on two items: refused
+-         if len(hits) > 1:
++         if False:
+
+@ ghboard/ops.py | an item owned by another session: refused
+-     if state == "ok" and ctx.as_name == name:
++     if state == "ok":
+
+@ ghboard/ops.py | a malformed Owner line blocks writes
+-     if state == "none":
+-         return
+-     if state == "ok" and ctx.as_name == name:
++     if state != "ok":
++         return
++     if state == "ok" and ctx.as_name == name:
+
+@ ghboard/ops.py | guarded_write refuses to change an ID
+-         if "id" not in (id_from or ()) or it.id_raw != id_from["id"]:
++         if "id" not in (id_from or ()):
+
+@ ghboard/ops.py | only part of ID/Status/Order lands
+-     landed = [k for k in want if _same(got[k], want[k])]
++     landed = list(want)
+
+@ ghboard/ops.py | GitHub answers ok but changes nothing
+-     if error and unchanged and not transient:
++     if unchanged and not transient:
+
+@ ghboard/ops.py | the read back fails: exit 4
+-     except (GhError, BoardError) as e:
+-         _audit_after(ctx, "result", item=it.pvti, outcome="unknown", error=error, readback=str(e))
++     except ZeroDivisionError as e:
++         _audit_after(ctx, "result", item=it.pvti, outcome="unknown", error=error, readback=str(e))
+
+@ ghboard/ops.py | a 502 after the add landed
+-         if pvti is None:
+-             pvti = _find_added(ctx, before, title, body, error, transient)
++         if pvti is None:
++             raise Refused("add failed")
+
+@ ghboard/ops.py | an older ID-less draft with the same title/body
+-     new = [i for i in items if i.pvti not in before and i.title == title and i.body == body
++     new = [i for i in items if i.title == title and i.body == body
+
+@ ghboard/ops.py | refused before any gh call
+-     if rules.owner_of(body)[0] != "none" or rules.later_owner_lines(body):
++     if False:
+
+@ ghboard/ops.py | another machine takes the same ID meanwhile
+-         if f[0] == "id":
+-             p = _apply_fix(ctx, f)
++         if False:
++             p = _apply_fix(ctx, f)
+
+@ ghboard/ops.py | a body changed by its owner meanwhile is re-read
+-         it = _fresh(ctx, ref)
+-         body = rules.strip_owner(it.body or "")
++         it = _fresh(ctx, ref)
++         it.body = ctx.board.read_all()[3].body
++         body = rules.strip_owner(it.body or "")
+
+@ ghboard/ops.py | status: Done is refused
+-     if status == "Done":
+-         raise UsageError(
++     if status == "Nope":
++         raise UsageError(
+
+@ ghboard/ops.py | order: set and clear; on a Done item refused
+-         if order is not None and b.status_of(it) not in ("Todo", "In Progress"):
++         if False:
+
+@ ghboard/ops.py | owner: --set on an ownerless In Progress item; refused on Todo or when owned
+-             if b.status_of(it) != "In Progress":
++             if False:
+
+@ ghboard/ops.py | changed since read: refused, both shown
+-         if rules.sha(cur) != since:
++         if False:
+
+@ ghboard/ops.py | the Owner line cannot be changed or dropped by edit
+-             if rules.first_line(cur).rstrip("\r") != rules.first_line(new):
++             if False:
+
+@ ghboard/ops.py | check --dry-run: says what it would fix, writes nothing
+-             if dry_run:
+-                 out(f"would fix: {text}")
++             if False:
++                 out(f"would fix: {text}")
+
+@ ghboard/ops.py | an item changed between the plan and its fix
+-         if now.id_raw != it.id_raw:
++         if False:
+
+@ ghboard/ops.py | two adds at once on this machine
+-     with BoardLock(b.name):
+-         items = b.read_all(for_write=True)
+-         before = {i.pvti for i in items}
++     if True:
++         items = b.read_all(for_write=True)
++         before = {i.pvti for i in items}
+
+@ ghboard/lock.py | held by another gh-board longer than the timeout
+-                 fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
++                 pass
+
+@ ghboard/lock.py | the lock file as a link is refused
+-         fd = os.open(path, flags | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
++         fd = os.open(path, flags | os.O_CLOEXEC, 0o600)
+
+@ ghboard/rules.py | duplicate IDs: the oldest keeps it
+-             group = sorted(group, key=lambda i: (i.created_at, i.pvti))
++             group = sorted(group, key=lambda i: (i.created_at, i.pvti), reverse=True)
+
+@ ghboard/rules.py | a gap is reported (exit 1), never renumbered
+-         if gaps:
++         if False:
+
+@ ghboard/rules.py | next ID skips gaps, counts a broken ID
+-         if isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
++         if int_value(v) is not None:
+
+@ ghboard/rules.py | refused before any gh call
+-     if len(body) > MAX_BODY:
++     if len(body) > MAX_BODY * 10:
+
+@ ghboard/rules.py | refused before any gh call
+-         if unicodedata.category(ch) in ("Cc", "Cs") or ch in _BIDI_AND_SEPARATORS:
++         if unicodedata.category(ch) in ("Cc", "Cs"):
+
+@ ghboard/rules.py | Order on a Done item is cleared
+-             if status == "Done" and it.type == "DRAFT_ISSUE" and not it.archived:
++             if False:
+
+@ ghboard/rules.py | an Issue or archived item without ID
+-     writable = [r for r in renumber if r[0].type == "DRAFT_ISSUE" and not r[0].archived]
++     writable = renumber
+
+@ ghboard/config.py | a config open to others (644) is refused
+-     if st.st_mode & 0o077:
+-         raise ConfigError(f"{what} is open to others
++     if False:
++         raise ConfigError(f"{what} is open to others
+
+@ ghboard/config.py | a Project on the never list is a stop
+-     if cfg["number"] in never_numbers():
++     if False:
+
+@ ghboard/config.py | another repo's folder: no board found
+-     if not override:
++     if False:
+
+@ ghboard/config.py | an unknown key, a missing key
+-     if set(cfg) != KEYS:
++     if not KEYS <= set(cfg):
+
+@ ghboard/init.py | no terminal to answer: not written
+-     except OSError:
+-         return False
++     except OSError:
++         return True
+
+@ ghboard/init.py | init: refused: public, never list
+-     if p.get("public") is not False:
++     if False:
+
+@ ghboard/init.py | init: refused: public, never list
+-     if set(opts) != {"Todo", "In Progress", "Done"}:
++     if not {"Todo", "In Progress", "Done"} <= set(opts):
+
+@ bin/gh-board | runs isolated
+- #!/usr/bin/python3 -I
++ #!/usr/bin/python3
+
+@ ghboard/ops.py | guarded_write refuses an item that did not pass the item check
+-     if it.project_id != cfg["project"] or it.type != "DRAFT_ISSUE" or it.archived or not it.draft_id:
++     if False:
+
+@ ghboard/board.py | the Project number is gone
+-             if e.no_project:
++             if False:
+
+@ ghboard/ops.py | a 502 or timeout and nothing shows yet: exit 4
+-     if error and unchanged and not transient:
++     if error and unchanged:
+
+@ ghboard/ops.py | a 502 and no item yet: exit 4
+-         if transient:
+-             raise WriteUnknown(f"the add got no answer
++         if False:
++             raise WriteUnknown(f"the add got no answer
+
+@ ghboard/ops.py | any failure after the add landed is exit 4
+-         except BoardError as e:
+-             raise WriteUnknown(f"{pvti} was added, then
++         except ZeroDivisionError as e:
++             raise WriteUnknown(f"{pvti} was added, then
+
+@ ghboard/ops.py | a second Owner: line cannot be planted
+-         if rules.later_owner_lines(body):
+-             raise Refused(f"{label(it)}: not written: the body has an Owner: line after the "
++         if False:
++             raise Refused(f"{label(it)}: not written: the body has an Owner: line after the "
+
+@ ghboard/ops.py | a body on GitHub with one: clean refusal, no traceback
+-         except ValueError as e:
+-             raise Refused(f"{label(it)}: not written: the new body
++         except ZeroDivisionError as e:
++             raise Refused(f"{label(it)}: not written: the new body
+
+@ ghboard/ops.py | terminal escapes in a title or body are shown
+-         t = rules.shown(i.title, False) if i.title is not None else f"({i.type})"
++         t = i.title if i.title is not None else f"({i.type})"
+
+@ ghboard/ops.py | renumbered between resolve and the fresh read
+-     if kind == "num" and it.num != val:
++     if False:
+
+@ ghboard/rules.py | a CRLF body (web page) keeps its Owner line valid
+-     line = first_line(body).rstrip("\r")
++     line = first_line(body)
+
+@ ghboard/rules.py | --note refused (exit 2)
+-     clean_text(inner, "machine and note", multiline=False)   # no tab, control or bidi character
++     pass
+
+@ ghboard/config.py | a board named never
+- BOARD_NAME = re.compile(r"^(?!never$)[a-z0-9][a-z0-9-]{0,39}$")
++ BOARD_NAME = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")

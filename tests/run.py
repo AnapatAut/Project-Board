@@ -1,0 +1,1506 @@
+#!/usr/bin/python3 -I
+"""gh-board's tests, against tests/fake-gh (never GitHub). One "ok"/"FAIL" line per check.
+
+  tests/run.py                   every test; exit 0 only if all pass
+  GHB_ONLY=REGEX tests/run.py    only the tests whose name matches
+  GHB_STOP_AT_FAIL=1             exit 1 at the first FAIL (mutant runs)
+
+Each test runs in a temporary folder of its own: HOME (so the config, lock and log are there),
+a git repo whose origin is the board's repo, the fake gh first on PATH, and GH_CONFIG_DIR an
+empty folder with GH_TOKEN unset (so even the real gh, if reached, is logged out). After every
+test: the fake saw no violation (another mutation, gh called another way, GH_DEBUG) and the
+other Projects (another of the owner's, and another user's) are exactly as they were.
+"""
+
+import copy
+import hashlib
+import json
+import os
+import pty
+import re
+import select
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+
+REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+GHB = os.path.join(REPO, "bin", "gh-board")
+FAKE = os.path.join(REPO, "tests", "fake-gh")
+ONLY = re.compile(os.environ.get("GHB_ONLY", ".*"))
+STOP = os.environ.get("GHB_STOP_AT_FAIL") == "1"
+
+CFG = {"owner": "tester", "number": 3, "title": "Test Board", "repo": "tester/proj",
+       "project": "PVT_test1",
+       "status": {"field": "PVTSSF_st", "Todo": "o_todo", "In Progress": "o_prog", "Done": "o_done"},
+       "order": "PVTF_ord", "id": "PVTF_id"}
+ST = {"Todo": "o_todo", "In Progress": "o_prog", "Done": "o_done"}
+FIELDS = [
+    {"id": "PVTSSF_st", "name": "Status", "dataType": "SINGLE_SELECT",
+     "options": [{"id": "o_todo", "name": "Todo"}, {"id": "o_prog", "name": "In Progress"},
+                 {"id": "o_done", "name": "Done"}]},
+    {"id": "PVTF_id", "name": "ID", "dataType": "NUMBER"},
+    {"id": "PVTF_ord", "name": "Order", "dataType": "NUMBER"},
+    {"id": "PVTF_txt", "name": "Notes", "dataType": "TEXT"},
+]
+LINKS = "\n\nLinks:\n- none yet"
+
+results = {"pass": 0, "fail": 0}
+
+
+def item(n, num=None, status="Todo", order=None, body=None, title=None, archived=False,
+         typ="DRAFT_ISSUE", extra_values=0):
+    """An item of the test board; n: its creation rank (and id suffix)."""
+    vals = {}
+    if num is not None:
+        vals["PVTF_id"] = float(num)
+    if status is not None:
+        vals["PVTSSF_st"] = ST[status]
+    if order is not None:
+        vals["PVTF_ord"] = float(order)
+    it = {"id": f"PVTI_a{n}", "createdAt": f"2026-11-20T10:{n // 60:02d}:{n % 60:02d}Z",
+          "values": vals, "type": typ, "archived": archived, "extra_values": extra_values}
+    if typ == "DRAFT_ISSUE":
+        it["draft"] = {"id": f"DI_a{n}", "title": title or f"task {n}",
+                       "body": (f"Body of task {n}." + LINKS) if body is None else body}
+    return it
+
+
+def owner_body(name, rest="Work." + LINKS):
+    return f"Owner: session {name} (box1, since today). Others read only.\n\n{rest}"
+
+
+def board(items, **proj):
+    p = {"id": "PVT_test1", "number": 3, "title": "Test Board", "owner": "tester",
+         "public": False, "closed": False, "viewerCanUpdate": True, "fields": FIELDS, "items": items}
+    p.update(proj)
+    other = {"id": "PVT_other1", "number": 1, "title": "Private One", "owner": "tester",
+             "fields": [dict(f, id=f["id"] + "o") for f in FIELDS],
+             "items": [{"id": "PVTI_o1", "createdAt": "2026-01-01T00:00:00Z",
+                        "draft": {"id": "DI_o1", "title": "other", "body": "not yours"},
+                        "values": {"PVTF_ido": 1.0}}]}
+    theirs = {"id": "PVT_their3", "number": 3, "title": "Test Board", "owner": "someone",
+              "fields": FIELDS, "items": [item(900, 1)]}
+    return {"viewer": "tester", "projects": [p, other, theirs], "faults": []}
+
+
+def standard():
+    return board([item(1, 1, "Done"), item(2, 2, "Done"),
+                  item(3, 3, "In Progress", 1, owner_body("s-one")),
+                  item(4, 4, "Todo", 2), item(5, 5, "Todo", 3)])
+
+
+class Env:
+    def __init__(self, state=None, cfg=None, repo_url="git@github.com:tester/proj.git"):
+        self.dir = tempfile.mkdtemp(prefix="ghb-test.")
+        self.home = os.path.join(self.dir, "home")
+        self.cfgdir = os.path.join(self.home, ".config", "gh-board")
+        os.makedirs(self.cfgdir, mode=0o700)
+        self.fakebin = os.path.join(self.dir, "bin")
+        os.makedirs(self.fakebin)
+        os.symlink(FAKE, os.path.join(self.fakebin, "gh"))
+        os.makedirs(os.path.join(self.dir, "ghcfg"))
+        self.work = os.path.join(self.dir, "work")
+        os.makedirs(self.work)
+        if repo_url is not None:
+            subprocess.run(["git", "init", "-q", self.work], check=True)
+            subprocess.run(["git", "-C", self.work, "remote", "add", "origin", repo_url], check=True)
+        self.state_path = os.path.join(self.dir, "state.json")
+        self.set(state or standard())
+        if cfg is not False:
+            self.write_cfg("t", cfg or CFG)
+        self.extra_env = {}
+
+    def write_cfg(self, name, cfg, mode=0o600):
+        path = os.path.join(self.cfgdir, f"{name}.json")
+        with open(path, "w") as f:
+            f.write(cfg if isinstance(cfg, str) else json.dumps(cfg))
+        os.chmod(path, mode)
+        return path
+
+    def set(self, st):
+        with open(self.state_path, "w") as f:
+            json.dump(st, f)
+        self.start = copy.deepcopy(st)
+
+    def state(self):
+        with open(self.state_path) as f:
+            return json.load(f)
+
+    def proj(self, pid="PVT_test1"):
+        return next(p for p in self.state()["projects"] if p["id"] == pid)
+
+    def it(self, pvti):
+        return next(i for i in self.proj()["items"] if i["id"] == pvti)
+
+    def fault(self, **f):
+        st = self.state()
+        st["faults"].append(f)
+        with open(self.state_path, "w") as fh:
+            json.dump(st, fh)
+
+    def env(self):
+        e = {"HOME": self.home, "PATH": f"{self.fakebin}:/usr/bin:/bin", "LANG": "C.UTF-8",
+             "GH_CONFIG_DIR": os.path.join(self.dir, "ghcfg"),
+             "GH_BOARD_BACKOFF": "0", "GH_BOARD_GH_TIMEOUT": "5", "GH_BOARD_LOCK_TIMEOUT": "10",
+             "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+        e.update(self.extra_env)
+        return e
+
+    def run(self, *args, stdin=None, cwd=None, timeout=90):
+        p = subprocess.run([GHB, *args], input=(stdin or "").encode(), capture_output=True,
+                           cwd=cwd or self.work, env=self.env(), timeout=timeout)
+        return p.returncode, p.stdout.decode(), p.stderr.decode()
+
+    def popen(self, *args):
+        return subprocess.Popen([GHB, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                cwd=self.work, env=self.env())
+
+    def file(self, name, text):
+        path = os.path.join(self.dir, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return path
+
+    def calls(self):
+        path = self.state_path + ".calls"
+        if not os.path.exists(path):
+            return []
+        with open(path) as f:
+            return [json.loads(l) for l in f if l.strip()]
+
+    def writes(self):
+        return [c for c in self.calls() if c.get("op") == "Write"]
+
+    def log(self):
+        path = os.path.join(self.home, ".local", "state", "gh-board", "t.log")
+        if not os.path.exists(path):
+            return []
+        with open(path) as f:
+            return [json.loads(l) for l in f]
+
+    def guard(self):
+        """What must hold after any test: no violation, the other Projects untouched."""
+        st = self.state()
+        problems = list(st.get("violations", []))
+        for p0 in self.start["projects"]:
+            if p0["id"] == "PVT_test1":
+                continue
+            p1 = next(p for p in st["projects"] if p["id"] == p0["id"])
+            if p1 != p0:
+                problems.append(f"Project {p0['id']} was changed")
+        return problems
+
+    def close(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+
+class Fail(Exception):
+    pass
+
+
+def expect(cond, what):
+    if not cond:
+        raise Fail(what)
+
+
+def expect_code(r, code, what=""):
+    if r[0] != code:
+        raise Fail(f"{what} exit {r[0]}, expected {code}\n  stdout: {r[1][-800:]}\n  stderr: {r[2][-800:]}")
+
+
+TESTS = []
+
+
+def test(name):
+    def deco(fn):
+        TESTS.append((name, fn))
+        return fn
+    return deco
+
+
+def num(e, pvti):
+    v = e.it(pvti)["values"].get("PVTF_id")
+    return None if v is None else v
+
+
+def body(e, pvti):
+    return e.it(pvti)["draft"]["body"]
+
+
+# ============================== config and scope ===========================================
+
+@test("config: a config open to others (644) is refused, exit 2, no gh call")
+def _(e):
+    e.write_cfg("t", CFG, 0o644)
+    r = e.run("list")
+    expect_code(r, 2)
+    expect("chmod 600" in r[2], "says chmod 600")
+    expect(e.calls() == [], "no gh call")
+
+
+@test("config: a config that is a link is refused, exit 2")
+def _(e):
+    real = e.file("real.json", json.dumps(CFG))
+    os.chmod(real, 0o600)
+    os.remove(os.path.join(e.cfgdir, "t.json"))
+    os.symlink(real, os.path.join(e.cfgdir, "t.json"))
+    r = e.run("list", "--board", "t")
+    expect_code(r, 2)
+    expect("link" in r[2], "says link")
+
+
+@test("config: an unknown key, a missing key, a key twice, a bad id: each refused, exit 2")
+def _(e):
+    bad = [dict(CFG, extra=1), {k: v for k, v in CFG.items() if k != "id"},
+           json.dumps(CFG)[:-1] + ', "owner": "x"}', dict(CFG, project="PVTI_x"),
+           dict(CFG, order="PVTF_id"), dict(CFG, status=dict(CFG["status"], Done="o_todo")),
+           dict(CFG, number=0), dict(CFG, number="3"), dict(CFG, repo="no-slash"),
+           dict(CFG, status={k: v for k, v in CFG["status"].items() if k != "Done"})]
+    for i, c in enumerate(bad):
+        e.write_cfg("t", c)
+        r = e.run("list", "--board", "t")
+        expect_code(r, 2, f"bad config {i}:")
+    expect(e.calls() == [], "no gh call")
+
+
+@test("config: a Project on the never list is a stop, exit 3, no gh call")
+def _(e):
+    p = e.file("never", "[1, 3]")
+    os.replace(p, os.path.join(e.cfgdir, "never.json"))
+    os.chmod(os.path.join(e.cfgdir, "never.json"), 0o600)
+    r = e.run("list", "--board", "t")
+    expect_code(r, 3)
+    expect("never list" in r[2], "says never list")
+    expect(e.calls() == [], "no gh call")
+
+
+@test("scope: the board comes from this folder's repo (https remote too)")
+def _(e):
+    expect_code(e.run("list"), 0)
+    subprocess.run(["git", "-C", e.work, "remote", "set-url", "origin",
+                    "https://github.com/Tester/proj.git"], check=True)
+    expect_code(e.run("list"), 0, "https, other case:")
+
+
+@test("scope: another repo's folder: no board found (exit 2); naming the board: stop (exit 3)")
+def _(e):
+    subprocess.run(["git", "-C", e.work, "remote", "set-url", "origin",
+                    "git@github.com:tester/other.git"], check=True)
+    r = e.run("list")
+    expect_code(r, 2)
+    r = e.run("done", "4", "--board", "t")
+    expect_code(r, 3)
+    expect("bound to repo tester/proj" in r[2], "says which repo")
+    expect(e.writes() == [] and e.calls() == [], "no gh call")
+
+
+@test("scope: --aut-override lets another repo's folder use the board, and logs it")
+def _(e):
+    subprocess.run(["git", "-C", e.work, "remote", "set-url", "origin",
+                    "git@github.com:tester/other.git"], check=True)
+    r = e.run("done", "4", "--board", "t", "--aut-override")
+    expect_code(r, 0)
+    expect("--aut-override used" in r[2], "warns")
+    expect(any(l["event"] == "override" and "repo scope" in l["what"] for l in e.log()), "logged")
+
+
+@test("scope: a folder outside any git repo: refused, exit 2/3")
+def _(e):
+    plain = os.path.join(e.dir, "plain")
+    os.makedirs(plain)
+    p = subprocess.run([GHB, "list"], capture_output=True, cwd=plain, env=e.env())
+    expect(p.returncode == 2, f"no board: exit {p.returncode}")
+    p = subprocess.run([GHB, "list", "--board", "t"], capture_output=True, cwd=plain, env=e.env())
+    expect(p.returncode == 3, f"named board: exit {p.returncode}")
+
+
+@test("scope: two boards bound to one repo: refused as ambiguous, exit 2")
+def _(e):
+    e.write_cfg("u", CFG)
+    r = e.run("list")
+    expect_code(r, 2)
+    expect("more than one board" in r[2], "says ambiguous")
+    expect_code(e.run("list", "--board", "u"), 0, "naming one:")
+
+
+@test("scope: a broken config is named when no board is found")
+def _(e):
+    e.write_cfg("t", dict(CFG, extra=1))
+    r = e.run("list")
+    expect_code(r, 2)
+    expect("unknown extra" in r[2], "says why")
+
+
+# ============================== project check ==============================================
+
+@test("project check: a public Project: STOP message, exit 3, for reads and writes, no write")
+def _(e):
+    st = standard()
+    st["projects"][0]["public"] = True
+    e.set(st)
+    for args in (["list"], ["show", "4"], ["done", "4"], ["check"], ["check", "--dry-run"],
+                 ["add", "--title", "x", "--body-file", e.file("b", "b")]):
+        r = e.run(*args)
+        expect_code(r, 3, f"{args}:")
+        expect("STOP: the Project is public; every draft is exposed" in r[2], f"{args}: STOP text")
+    expect(e.writes() == [], "no write")
+
+
+@test("project check: id, title or number not the config's: exit 3, no write")
+def _(e):
+    for change in ({"id": "PVT_x2"}, {"title": "Renamed"}, {"number": 4}):
+        st = standard()
+        st["projects"][0].update(change)
+        e.set(st)
+        r = e.run("done", "4")
+        expect_code(r, 3, f"{change}:")
+    expect(e.writes() == [], "no write")
+
+
+@test("project check: the Project number is gone (GitHub: NOT_FOUND error): exit 3, not retried")
+def _(e):
+    st = standard()
+    st["projects"][0]["number"] = 7
+    e.set(st)
+    for args in (["list"], ["done", "4"], ["done", "PVTI_a4"]):
+        r = e.run(*args)
+        expect_code(r, 3, f"{args}:")
+        expect("has no Project 3" in r[2], r[2])
+    expect(e.writes() == [], "no write")
+    expect(len(e.calls()) == 3, f"{len(e.calls())} calls: not retried")
+
+
+@test("project check: gh logged in as another user: exit 3 (their #3 never read as ours)")
+def _(e):
+    st = standard()
+    st["viewer"] = "someone"
+    e.set(st)
+    r = e.run("list")
+    expect_code(r, 3)
+    expect("logged in as 'someone'" in r[2], "names the login")
+
+
+@test("project check: a closed Project or no update right: reads ok, writes stop (exit 3)")
+def _(e):
+    for change in ({"closed": True}, {"viewerCanUpdate": False}):
+        st = standard()
+        st["projects"][0].update(change)
+        e.set(st)
+        expect_code(e.run("list"), 0, f"{change} list:")
+        expect_code(e.run("done", "4"), 3, f"{change} done:")
+        expect_code(e.run("check"), 3, f"{change} check:")
+    expect(e.writes() == [], "no write")
+
+
+@test("project check: the Project turns public between the read and the item check: stop")
+def _(e):
+    e.fault(op="ItemRead", mode="inject", inject={"set_public": {"project": "PVT_test1", "public": True}})
+    r = e.run("done", "4")
+    expect_code(r, 3)
+    expect(e.writes() == [], "no write")
+
+
+# ============================== item check =================================================
+
+@test("item check: an item of another Project (#1) by its PVTI id: exit 3, untouched")
+def _(e):
+    for args in (["done", "PVTI_o1"], ["order", "PVTI_o1", "5"], ["status", "PVTI_o1", "Todo"],
+                 ["edit", "PVTI_o1", "--body-file", e.file("b", "x"), "--since", "0" * 64],
+                 ["owner", "PVTI_o1", "--set", "me"]):
+        r = e.run(*args)
+        expect_code(r, 3, f"{args}:")
+        expect("another Project" in r[2], f"{args}: says another Project")
+    expect(e.writes() == [], "no write")
+
+
+@test("item check: another user's item, an Issue item, an archived item: exit 3, no write")
+def _(e):
+    st = standard()
+    st["projects"][0]["items"] += [item(6, 6, typ="ISSUE"), item(7, 7, archived=True)]
+    e.set(st)
+    for ref in ("PVTI_a900", "PVTI_a6", "PVTI_a7", "6", "7"):
+        r = e.run("done", ref)
+        expect_code(r, 3, f"{ref}:")
+    expect(e.writes() == [], "no write")
+
+
+@test("item check: an unknown PVTI id: exit 1, no write")
+def _(e):
+    r = e.run("done", "PVTI_nope")
+    expect_code(r, 1)
+    expect(e.writes() == [], "no write")
+
+
+@test("ITEM: bad forms refused (exit 2): a DI_ id, #4, 0, item -1, text")
+def _(e):
+    for ref in ("DI_a4", "#4", "0", "item -1", "four", "PVTI_", "4 5"):
+        expect_code(e.run("done", ref), 2, f"{ref!r}:")
+    expect(e.calls() == [], "no gh call")
+
+
+@test("ITEM: 'item 4', 'item4' and '4' all reach item 4")
+def _(e):
+    for ref in ("item 4", "item4", "4", "Item 4"):
+        r = e.run("show", ref)
+        expect_code(r, 0, f"{ref!r}:")
+        expect(r[1].startswith("item 4  PVTI_a4"), f"{ref!r}: shows item 4")
+
+
+@test("ITEM: an ID on two items: refused (run check), no write")
+def _(e):
+    st = standard()
+    st["projects"][0]["items"].append(item(6, 4))
+    e.set(st)
+    r = e.run("done", "4")
+    expect_code(r, 1)
+    expect("check" in r[2], "says run check")
+    expect(e.writes() == [], "no write")
+
+
+@test("item over 50 field values: stops instead of misreading its ID")
+def _(e):
+    st = standard()
+    st["projects"][0]["items"].append(item(6, 6, extra_values=60))
+    e.set(st)
+    r = e.run("list")
+    expect_code(r, 1)
+    expect("over 50 field values" in r[2], "says why")
+
+
+# ============================== reads ======================================================
+
+@test("list: by Status (In Progress, Todo, Done), then Order; every item")
+def _(e):
+    r = e.run("list")
+    expect_code(r, 0)
+    lines = r[1].splitlines()
+    expect([l.split()[1] for l in lines] == ["3", "4", "5", "1", "2"], f"order: {lines}")
+    expect(lines[0].split()[2:4] == ["In", "Progress"], "first is In Progress")
+
+
+@test("list: 250 items over 3 pages, every one once")
+def _(e):
+    e.set(board([item(n, n, "Todo", n) for n in range(1, 251)]))
+    r = e.run("list")
+    expect_code(r, 0)
+    nums = [int(l.split()[1]) for l in r[1].splitlines()]
+    expect(sorted(nums) == list(range(1, 251)), f"got {len(nums)} items")
+    expect(len([c for c in e.calls() if c["op"] == "BoardRead"]) == 3, "3 pages")
+
+
+@test("list: archived items are read too (GitHub hides them by default)")
+def _(e):
+    st = standard()
+    st["projects"][0]["items"].append(item(6, 6, "Done", archived=True))
+    e.set(st)
+    r = e.run("list")
+    expect_code(r, 0)
+    expect("[archived]" in r[1], "archived item listed")
+
+
+@test("list/show: terminal escapes in a title or body are shown, not sent to the terminal")
+def _(e):
+    st = standard()
+    st["projects"][0]["items"][3]["draft"]["title"] = "evil \x1b]0;pwned\x07 title \u202e"
+    st["projects"][0]["items"][3]["draft"]["body"] = "body \x1b]52;c;aGk=\x07 end\n\tok"
+    e.set(st)
+    r = e.run("list")
+    expect_code(r, 0)
+    expect("\x1b" not in r[1] and "\x07" not in r[1] and "\u202e" not in r[1], repr(r[1]))
+    expect("evil \\x1b]0;pwned\\x07 title \\u202e" in r[1], repr(r[1]))
+    r = e.run("show", "4")
+    expect("\x1b" not in r[1] and "\\x1b]52" in r[1] and "\n\tok" in r[1], repr(r[1]))
+
+
+@test("ITEM by number: renumbered between resolve and the fresh read: refused, no write")
+def _(e):
+    e.fault(op="ItemRead", nth=1, mode="inject",
+            inject={"set_value": {"item": "PVTI_a4", "field": "PVTF_id", "value": 9.0}})
+    r = e.run("done", "4")
+    expect_code(r, 1)
+    expect("changed meanwhile" in r[2], r[2])
+    expect(e.writes() == [], "no write")
+
+
+@test("config: a board named never (the never list's file) is refused")
+def _(e):
+    expect_code(e.run("init", "never", "--number", "3", "--print"), 2, "init:")
+    expect_code(e.run("list", "--board", "never"), 2, "list:")
+
+
+@test("show: body, and body-sha256 that matches the body")
+def _(e):
+    r = e.run("show", "3")
+    expect_code(r, 0)
+    sha = re.search(r"body-sha256: ([0-9a-f]{64})", r[1]).group(1)
+    expect(sha == hashlib.sha256(body(e, "PVTI_a3").encode()).hexdigest(), "sha matches")
+    expect(r[1].endswith(body(e, "PVTI_a3") + "\n"), "prints the body")
+
+
+@test("board changing between pages: read again; still changing: stop")
+def _(e):
+    e.set(board([item(n, n) for n in range(1, 151)]))
+    # An item put first while page 2 is read: page 2 then repeats one item and misses one.
+    e.fault(op="BoardRead", nth=2, mode="inject",
+            inject={"add_item": {"project": "PVT_test1", "item": item(500, 500), "at": 0}})
+    r = e.run("list")
+    expect_code(r, 0, "one change:")
+    expect(len([c for c in e.calls() if c["op"] == "BoardRead"]) == 4, "read twice (2 pages each)")
+    expect(len(r[1].splitlines()) == 151, "all items after the re-read")
+    e.set(board([item(n, n) for n in range(1, 151)]))   # counters start again
+    for n in (2, 4, 6):   # page 2 of each of the 3 tries
+        e.fault(op="BoardRead", nth=n, mode="inject",
+                inject={"add_item": {"project": "PVT_test1", "item": item(600 + n, 600 + n), "at": 0}})
+    r = e.run("list")
+    expect_code(r, 1, "always changing:")
+    expect("kept changing" in r[2], "says so")
+
+
+# ============================== gh calls ===================================================
+
+@test("gh: a read is retried after a 502 and works")
+def _(e):
+    e.fault(op="BoardRead", mode="502")
+    r = e.run("list")
+    expect_code(r, 0)
+    expect(len([c for c in e.calls() if c["op"] == "BoardRead"]) == 2, "2 calls")
+
+
+@test("gh: a read failing 4 times (502, garbage): exit 1 after 4 calls")
+def _(e):
+    e.fault(op="BoardRead", mode="502", times=2)
+    e.fault(op="BoardRead", mode="garbage", times=2)
+    r = e.run("list")
+    expect_code(r, 1)
+    expect(len(e.calls()) == 4, f"{len(e.calls())} calls")
+
+
+@test("gh: a GraphQL refusal on a read is not retried")
+def _(e):
+    e.fault(op="BoardRead", mode="error")
+    r = e.run("list")
+    expect_code(r, 1)
+    expect(len(e.calls()) == 1, "1 call")
+    expect("fake refusal" in r[2], "shows GitHub's message")
+
+
+@test("gh: a read that hangs is killed at the timeout and retried")
+def _(e):
+    e.extra_env["GH_BOARD_GH_TIMEOUT"] = "1"
+    e.fault(op="BoardRead", mode="timeout")
+    t = time.monotonic()
+    r = e.run("list")
+    expect_code(r, 0)
+    expect(time.monotonic() - t < 20, "did not wait for the hang")
+
+
+@test("gh: GH_DEBUG, DEBUG, GODEBUG, GH_HOST never reach gh; requests go on stdin")
+def _(e):
+    e.extra_env.update(GH_DEBUG="api", DEBUG="1", GODEBUG="http2debug=2", GH_HOST="evil.example",
+                       GH_ENTERPRISE_TOKEN="x", GH_PAGER="less")
+    expect_code(e.run("done", "4"), 0)
+    expect(all(c["args"] == ["api", "graphql", "--input", "-"] for c in e.calls()), "args")
+
+
+@test("gh: not installed: exit 1, clear message")
+def _(e):
+    only_git = os.path.join(e.dir, "only-git")
+    os.makedirs(only_git)
+    os.symlink(shutil.which("git"), os.path.join(only_git, "git"))
+    e.extra_env["PATH"] = only_git
+    r = e.run("list")
+    expect_code(r, 1)
+    expect("gh is not installed" in r[2], r[2])
+
+
+@test("gh: a title starting with @ is stored as text (no file read)")
+def _(e):
+    r = e.run("add", "--title", "@/etc/hostname", "--body-file", e.file("b", "x"))
+    expect_code(r, 0)
+    expect(any(i["draft"]["title"] == "@/etc/hostname" for i in e.proj()["items"]), "literal title")
+
+
+# ============================== add ========================================================
+
+@test("add: ID = highest + 1, Status, Order, read back; prints item N and its id")
+def _(e):
+    r = e.run("add", "--title", "new work", "--body-file", e.file("b", "Do it." + LINKS),
+              "--order", "4")
+    expect_code(r, 0)
+    m = re.fullmatch(r"item 6  (PVTI_\w+)\n", r[1])
+    expect(m, f"output {r[1]!r}")
+    it = e.it(m.group(1))
+    expect(it["values"] == {"PVTF_id": 6.0, "PVTSSF_st": "o_todo", "PVTF_ord": 4.0}, f"{it['values']}")
+    expect(it["draft"]["body"] == "Do it." + LINKS, "body")
+    expect(len([w for w in e.writes() if "addProjectV2DraftIssue" in w["mutations"]]) == 1, "one add")
+
+
+@test("add: next ID skips gaps, counts a broken ID (7.5) and archived items")
+def _(e):
+    e.set(board([item(1, 1), item(2, 3), item(3, 7.5, archived=False)]))
+    r = e.run("add", "--title", "a", "--body-file", e.file("b", "x"))
+    expect(r[1].startswith("item 8 "), f"broken 7.5 counts: {r[1]!r}")
+    e.set(board([item(1, 1), item(2, 20, "Done", archived=True)]))
+    r = e.run("add", "--title", "a", "--body-file", e.file("b", "x"))
+    expect(r[1].startswith("item 21 "), f"archived 20 counts: {r[1]!r}")
+    e.set(board([]))
+    r = e.run("add", "--title", "a", "--body-file", e.file("b", "x"))
+    expect(r[1].startswith("item 1 "), f"empty board: {r[1]!r}")
+
+
+@test("add: In Progress needs --as and writes the Owner line itself")
+def _(e):
+    b = e.file("b", "Doing." + LINKS)
+    expect_code(e.run("add", "--title", "a", "--body-file", b, "--status", "In Progress"), 2, "no --as:")
+    r = e.run("add", "--title", "a", "--body-file", b, "--status", "In Progress", "--as", "me-1",
+              "--machine", "box9", "--note", "since noon")
+    expect_code(r, 0)
+    pvti = r[1].split()[2]
+    expect(body(e, pvti) == "Owner: session me-1 (box9, since noon). Others read only.\n\nDoing." + LINKS,
+           repr(body(e, pvti)))
+    expect(e.it(pvti)["values"]["PVTSSF_st"] == "o_prog", "In Progress")
+
+
+@test("add: refused before any gh call: Owner line in body, bad title, big body, bad file, Done")
+def _(e):
+    cases = [
+        ["--title", "a", "--body-file", e.file("b1", owner_body("x"))],
+        ["--title", "", "--body-file", e.file("b2", "x")],
+        ["--title", "a\tb", "--body-file", e.file("b3", "x")],
+        ["--title", "x" * 257, "--body-file", e.file("b4", "x")],
+        ["--title", "a", "--body-file", e.file("b5", "x" * 65001)],
+        ["--title", "a", "--body-file", e.file("b6", "bad \x00 byte")],
+        ["--title", "a", "--body-file", e.file("b7", "rtl \u202e trick")],
+        ["--title", "a", "--body-file", os.path.join(e.dir, "missing")],
+        ["--title", "a", "--body-file", e.file("b8", "x"), "--status", "Done"],
+        ["--title", "a", "--body-file", e.file("b9", "x"), "--order", "0"],
+        ["--title", "a", "--body-file", e.file("b10", "x"), "--status", "In Progress", "--as", "bad name"],
+        ["--title", "a", "--body-file", e.file("b11", "x"), "--status", "In Progress", "--as", "me",
+         "--note", "has (parens)"],
+    ]
+    with open(os.path.join(e.dir, "latin1"), "wb") as f:
+        f.write(b"caf\xe9")
+    cases.append(["--title", "a", "--body-file", os.path.join(e.dir, "latin1")])
+    for c in cases:
+        expect_code(e.run("add", *c), 2, f"{c[:2]} {c[-1][:20]!r}:")
+    expect(e.calls() == [], "no gh call")
+
+
+@test("add: a body of exactly 65,000 characters is accepted; CRLF is stored as LF")
+def _(e):
+    r = e.run("add", "--title", "a", "--body-file", e.file("b", "y" * 65000))
+    expect_code(r, 0)
+    r = e.run("add", "--title", "b", "--body-file", e.file("c", "one\r\ntwo\r\n"))
+    expect_code(r, 0)
+    expect(body(e, r[1].split()[2]) == "one\ntwo\n", "LF")
+
+
+@test("add: body from stdin (-)")
+def _(e):
+    r = e.run("add", "--title", "a", "--body-file", "-", stdin="from stdin" + LINKS)
+    expect_code(r, 0)
+    expect(body(e, r[1].split()[2]) == "from stdin" + LINKS, "body")
+
+
+@test("add: a 502 and no item yet: exit 4 (it may still land), not retried")
+def _(e):
+    e.fault(op="Write:addProjectV2DraftIssue", mode="502")
+    r = e.run("add", "--title", "a", "--body-file", e.file("b", "x"))
+    expect_code(r, 4)
+    expect(len(e.proj()["items"]) == 5, "no item added")
+    expect(len(e.writes()) == 1, "the add sent once")
+    expect("may still land" in r[2], r[2])
+
+
+@test("add: GitHub refuses the add (a GraphQL error): nothing added, exit 1")
+def _(e):
+    e.fault(op="Write:addProjectV2DraftIssue", mode="error")
+    r = e.run("add", "--title", "a", "--body-file", e.file("b", "x"))
+    expect_code(r, 1)
+    expect(len(e.proj()["items"]) == 5, "no item added")
+    expect("nothing added" in r[2], r[2])
+
+
+@test("add: the add lands after gh-board looked (502, late): exit 4; check then gives it an ID")
+def _(e):
+    e.fault(op="Write:addProjectV2DraftIssue", mode="502-late")
+    r = e.run("add", "--title", "late", "--body-file", e.file("b", "x"))
+    expect_code(r, 4)
+    r = e.run("check")
+    late = [i for i in e.proj()["items"] if i["draft"]["title"] == "late"]
+    expect(len(late) == 1 and late[0]["values"].get("PVTF_id") == 6.0, f"{late}")
+
+
+@test("add: any failure after the add landed is exit 4 (never 1: a rerun would duplicate)")
+def _(e):
+    for f in ({"op": "ItemRead", "nth": 1, "mode": "error"},
+              {"op": "BoardRead", "nth": 2, "mode": "error"},
+              {"op": "ItemRead", "nth": 3, "mode": "error"},
+              {"op": "ItemRead", "nth": 1, "mode": "inject",
+               "inject": {"set_public": {"project": "PVT_test1", "public": True}}}):
+        e.set(standard())
+        e.fault(**f)
+        r = e.run("add", "--title", "a", "--body-file", e.file("b", "x"))
+        expect_code(r, 4, f"{f}:")
+        expect("do not add it again" in r[2] or "run gh-board check" in r[2], r[2])
+
+
+@test("add: a 502 after the add landed: the item is found, gets its ID, no second add")
+def _(e):
+    e.fault(op="Write:addProjectV2DraftIssue", mode="502-after")
+    r = e.run("add", "--title", "a", "--body-file", e.file("b", "x"), "--order", "9")
+    expect_code(r, 0)
+    expect(r[1].startswith("item 6 "), r[1])
+    expect(len(e.proj()["items"]) == 6, "one item added")
+    new = e.it(r[1].split()[2])
+    expect(new["values"] == {"PVTF_id": 6.0, "PVTSSF_st": "o_todo", "PVTF_ord": 9.0}, f"{new['values']}")
+    expect(len([w for w in e.writes() if "addProjectV2DraftIssue" in w["mutations"]]) == 1, "one add")
+
+
+@test("add: a hang on the add: killed, nothing found, nothing added twice")
+def _(e):
+    e.extra_env["GH_BOARD_GH_TIMEOUT"] = "1"
+    e.fault(op="Write:addProjectV2DraftIssue", mode="timeout")
+    r = e.run("add", "--title", "a", "--body-file", e.file("b", "x"))
+    expect_code(r, 4)
+    expect(len(e.proj()["items"]) == 5, "nothing added")
+
+
+@test("add: an older ID-less draft with the same title/body is not taken for the new one")
+def _(e):
+    st = standard()
+    st["projects"][0]["items"].append(item(6, None, body="x", title="a"))
+    e.set(st)
+    e.fault(op="Write:addProjectV2DraftIssue", mode="error")
+    r = e.run("add", "--title", "a", "--body-file", e.file("b", "x"))
+    expect_code(r, 1)
+    expect(num(e, "PVTI_a6") is None, "old draft untouched")
+
+
+@test("add: setting ID/Status fails after the add: exit 4, then check gives the item its ID")
+def _(e):
+    e.fault(op="Write:updateProjectV2ItemFieldValue", mode="error")
+    r = e.run("add", "--title", "a", "--body-file", e.file("b", "x"))
+    expect_code(r, 4)
+    expect("check" in r[2], "says run check")
+    new = [i for i in e.proj()["items"] if i["id"].startswith("PVTI_n")]
+    expect(len(new) == 1 and "PVTF_id" not in new[0]["values"], "added without ID")
+    r = e.run("check")
+    expect(num(e, new[0]["id"]) == 6.0, "check gave ID 6")
+    expect("no Status" in r[1], "check reports the missing Status")
+
+
+@test("add: only part of ID/Status/Order lands: exit 4, says which")
+def _(e):
+    e.fault(op="Write:updateProjectV2ItemFieldValue", mode="partial", k=1)
+    r = e.run("add", "--title", "a", "--body-file", e.file("b", "x"), "--order", "2")
+    expect_code(r, 4)
+    expect("id" in r[2] and "status" in r[2], r[2])
+
+
+@test("add: two adds at once on this machine: the lock queues them, IDs 6 and 7")
+def _(e):
+    st = e.state()
+    st["delay"] = 0.15
+    e.set(st)
+    ps = [e.popen("add", "--title", f"p{n}", "--body-file", e.file(f"b{n}", f"x{n}")) for n in (1, 2)]
+    outs = [p.communicate(timeout=120) for p in ps]
+    expect(all(p.returncode == 0 for p in ps), f"{[o[1].decode() for o in outs]}")
+    nums = sorted(num(e, i["id"]) for i in e.proj()["items"] if i["id"].startswith("PVTI_n"))
+    expect(nums == [6.0, 7.0], f"IDs {nums}")
+    expect(not any(b"fixed:" in o[0] for o in outs), "no ID taken twice (no renumber needed)")
+    id_writes = [w for w in e.writes() for v in w["variables"].values() if v.get("fieldId") == "PVTF_id"]
+    expect(len(id_writes) == 2, f"{len(id_writes)} ID writes")
+
+
+@test("add: another machine takes the same ID meanwhile: the newer item is renumbered")
+def _(e):
+    # Right after our add is sent (the item check read), another machine's item 6 appears,
+    # created before ours.
+    other = item(0, 6, body="theirs")
+    other["id"], other["draft"]["id"] = "PVTI_x6", "DI_x6"
+    other["createdAt"] = "2026-11-26T11:00:00Z"
+    e.fault(op="ItemRead", nth=1, mode="inject", inject={"add_item": {"project": "PVT_test1", "item": other}})
+    r = e.run("add", "--title", "mine", "--body-file", e.file("b", "x"))
+    expect_code(r, 0)
+    expect(r[1].splitlines()[-1].startswith("item 7 "), f"ours renumbered: {r[1]!r}")
+    expect("fixed: PVTI_n1001: ID 6 is also PVTI_x6" in r[1], "says what it fixed")
+    expect(num(e, "PVTI_x6") == 6.0, "theirs keeps 6")
+
+
+@test("lock: held by another gh-board longer than the timeout: exit 1, nothing done")
+def _(e):
+    import fcntl
+    d = os.path.join(e.home, ".local", "state", "gh-board")
+    os.makedirs(d, mode=0o700)
+    fd = os.open(os.path.join(d, "t.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    e.extra_env["GH_BOARD_LOCK_TIMEOUT"] = "1"
+    try:
+        r = e.run("done", "4")
+    finally:
+        os.close(fd)
+    expect_code(r, 1)
+    expect("holds the lock" in r[2], r[2])
+    expect(e.calls() == [], "no gh call")
+
+
+@test("lock: the lock file as a link is refused")
+def _(e):
+    d = os.path.join(e.home, ".local", "state", "gh-board")
+    os.makedirs(d, mode=0o700)
+    os.symlink(os.path.join(e.dir, "elsewhere"), os.path.join(d, "t.lock"))
+    r = e.run("done", "4")
+    expect_code(r, 2)
+    expect(not os.path.exists(os.path.join(e.dir, "elsewhere")), "nothing made at the target")
+
+
+# ============================== done =======================================================
+
+@test("done: Status Done, Order cleared, Owner line removed, in one write; read back")
+def _(e):
+    r = e.run("done", "3", "--as", "s-one")
+    expect_code(r, 0)
+    it = e.it("PVTI_a3")
+    expect(it["values"] == {"PVTF_id": 3.0, "PVTSSF_st": "o_done"}, f"{it['values']}")
+    expect(it["draft"]["body"] == "Work." + LINKS, repr(it["draft"]["body"]))
+    expect(len(e.writes()) == 1, "one write")
+    expect(e.writes()[0]["mutations"] == ["updateProjectV2DraftIssue", "updateProjectV2ItemFieldValue",
+                                          "clearProjectV2ItemFieldValue"], f"{e.writes()[0]['mutations']}")
+
+
+@test("done: an item owned by another session: refused, exit 1, no write")
+def _(e):
+    for extra in ([], ["--as", "s-two"]):
+        r = e.run("done", "3", *extra)
+        expect_code(r, 1, f"{extra}:")
+        expect("owned by session s-one" in r[2], r[2])
+    expect(e.writes() == [], "no write")
+    expect(e.it("PVTI_a3")["values"]["PVTSSF_st"] == "o_prog", "unchanged")
+
+
+@test("done: --aut-override passes the owner check, warns, and logs it")
+def _(e):
+    r = e.run("done", "3", "--aut-override")
+    expect_code(r, 0)
+    expect("--aut-override used" in r[2], "warns")
+    expect(any(l["event"] == "override" and "owner check" in l["what"] for l in e.log()), "logged")
+
+
+@test("done: --not-needed puts the reason first; a second done changes nothing")
+def _(e):
+    r = e.run("done", "4", "--not-needed", "covered by item 5")
+    expect_code(r, 0)
+    expect(body(e, "PVTI_a4").startswith("Not needed: covered by item 5\n\nBody of task 4."), body(e, "PVTI_a4"))
+    n = len(e.writes())
+    r = e.run("done", "4", "--not-needed", "covered by item 5")
+    expect_code(r, 0)
+    expect("already Done" in r[1], r[1])
+    expect(len(e.writes()) == n, "no second write")
+
+
+@test("done: only part lands (body, not Status): exit 4; running it again finishes")
+def _(e):
+    e.fault(op="Write:updateProjectV2DraftIssue", mode="partial", k=1)
+    r = e.run("done", "3", "--as", "s-one")
+    expect_code(r, 4)
+    expect("only part" in r[2], r[2])
+    r = e.run("done", "3", "--as", "s-one")
+    expect_code(r, 0, "second run:")
+    expect(e.it("PVTI_a3")["values"]["PVTSSF_st"] == "o_done", "Done")
+
+
+@test("done: a write that fails with nothing changed: exit 1 (not 4), says so")
+def _(e):
+    e.fault(op="Write:updateProjectV2ItemFieldValue", mode="error")
+    r = e.run("done", "4")
+    expect_code(r, 1)
+    expect("nothing changed" in r[2], r[2])
+
+
+@test("order/done: a 502 or timeout and nothing shows yet: exit 4 (may still land), not 1")
+def _(e):
+    e.fault(op="Write:updateProjectV2ItemFieldValue", mode="502")
+    r = e.run("order", "4", "7")
+    expect_code(r, 4, "502:")
+    expect("may still land" in r[2], r[2])
+    e.extra_env["GH_BOARD_GH_TIMEOUT"] = "1"
+    e.fault(op="Write:updateProjectV2ItemFieldValue", mode="timeout")
+    expect_code(e.run("order", "4", "7"), 4, "timeout:")
+    expect(len(e.writes()) == 2, "each sent once")
+
+
+@test("done: a 502 after the write landed: ok (read back shows it), warns")
+def _(e):
+    e.fault(op="Write:updateProjectV2ItemFieldValue", mode="502-after")
+    r = e.run("done", "4")
+    expect_code(r, 0)
+    expect("read back shows every change" in r[2], r[2])
+    expect(len(e.writes()) == 1, "not retried")
+
+
+@test("done: GitHub answers ok but changes nothing: exit 4, not success")
+def _(e):
+    e.fault(op="Write:updateProjectV2ItemFieldValue", mode="silent")
+    r = e.run("done", "4")
+    expect_code(r, 4)
+    expect("only part" in r[2], r[2])
+
+
+@test("done: the read back fails: exit 4 (outcome unknown)")
+def _(e):
+    e.fault(op="ItemRead", nth=2, mode="error")
+    r = e.run("done", "4")
+    expect_code(r, 4)
+    expect("outcome unknown" in r[2], r[2])
+
+
+@test("done: a body changed by its owner meanwhile is re-read, not overwritten with old text")
+def _(e):
+    # The owner adds a link between list and the fresh item read: done must use the fresh body.
+    e.fault(op="ItemRead", nth=1, mode="inject",
+            inject={"set_body": {"item": "PVTI_a4", "body": "Body of task 4.\n\nLinks:\n- commit: abc"}})
+    r = e.run("done", "4")
+    expect_code(r, 0)
+    expect("commit: abc" in body(e, "PVTI_a4"), body(e, "PVTI_a4"))
+
+
+# ============================== status / order / owner =====================================
+
+@test("status: Todo -> In Progress needs --as; writes the Owner line")
+def _(e):
+    expect_code(e.run("status", "4", "In Progress"), 2, "no --as:")
+    r = e.run("status", "4", "In Progress", "--as", "me", "--machine", "m1")
+    expect_code(r, 0)
+    expect(body(e, "PVTI_a4").startswith("Owner: session me (m1). Others read only.\n\nBody of task 4."),
+           body(e, "PVTI_a4"))
+    expect(e.it("PVTI_a4")["values"]["PVTSSF_st"] == "o_prog", "In Progress")
+
+
+@test("status: Done is refused (use done); an unknown status is refused")
+def _(e):
+    expect_code(e.run("status", "4", "Done"), 2, "Done:")
+    expect_code(e.run("status", "4", "Doing"), 2, "Doing:")
+    expect(e.calls() == [], "no gh call")
+
+
+@test("status: the owner sets Todo: Owner line removed; another session cannot")
+def _(e):
+    expect_code(e.run("status", "3", "Todo", "--as", "x"), 1, "other:")
+    expect_code(e.run("status", "3", "In Progress", "--as", "x"), 1, "other takes it:")
+    r = e.run("status", "3", "Todo", "--as", "s-one")
+    expect_code(r, 0)
+    expect(body(e, "PVTI_a3") == "Work." + LINKS, body(e, "PVTI_a3"))
+
+
+@test("status: already so: no write")
+def _(e):
+    r = e.run("status", "3", "In Progress", "--as", "s-one")
+    expect_code(r, 0)
+    expect(e.writes() == [], "no write")
+
+
+@test("order: set and clear; on a Done item refused; 0 refused; owner check")
+def _(e):
+    expect_code(e.run("order", "4", "7"), 0, "set:")
+    expect(e.it("PVTI_a4")["values"]["PVTF_ord"] == 7.0, "7")
+    expect_code(e.run("order", "4", "--clear"), 0, "clear:")
+    expect("PVTF_ord" not in e.it("PVTI_a4")["values"], "cleared")
+    expect_code(e.run("order", "1", "2"), 1, "Done item:")
+    expect_code(e.run("order", "4", "0"), 2, "zero:")
+    expect_code(e.run("order", "3", "5"), 1, "owned by another:")
+    expect_code(e.run("order", "3", "5", "--as", "s-one"), 0, "owner:")
+
+
+@test("owner: --set on an ownerless In Progress item; refused on Todo or when owned")
+def _(e):
+    st = standard()
+    st["projects"][0]["items"].append(item(6, 6, "In Progress", body="Free." + LINKS))
+    e.set(st)
+    expect_code(e.run("owner", "4", "--set", "me"), 1, "Todo:")
+    expect_code(e.run("owner", "3", "--set", "me"), 1, "owned:")
+    expect_code(e.run("owner", "6", "--set", "me", "--as", "you"), 2, "--set not --as:")
+    r = e.run("owner", "6", "--set", "me", "--machine", "m2")
+    expect_code(r, 0)
+    expect(body(e, "PVTI_a6").startswith("Owner: session me (m2). Others read only."), body(e, "PVTI_a6"))
+
+
+@test("owner: --hand-to by the owner only; --clear by the owner only")
+def _(e):
+    expect_code(e.run("owner", "3", "--hand-to", "s-two", "--as", "x"), 1, "not owner hands:")
+    r = e.run("owner", "3", "--hand-to", "s-two", "--as", "s-one", "--machine", "m3")
+    expect_code(r, 0)
+    expect(body(e, "PVTI_a3").startswith("Owner: session s-two (m3)."), body(e, "PVTI_a3"))
+    expect_code(e.run("owner", "3", "--clear", "--as", "s-one"), 1, "old owner clears:")
+    expect_code(e.run("owner", "3", "--clear", "--as", "s-two"), 0, "new owner clears:")
+    expect(body(e, "PVTI_a3") == "Work." + LINKS, body(e, "PVTI_a3"))
+
+
+@test("owner: a malformed Owner line blocks writes (Aut clears it with --aut-override)")
+def _(e):
+    st = standard()
+    st["projects"][0]["items"][2]["draft"]["body"] = "Owner: someone, sometime\n\nWork."
+    e.set(st)
+    expect_code(e.run("done", "3", "--as", "someone"), 1, "done:")
+    expect_code(e.run("owner", "3", "--clear", "--aut-override"), 0, "Aut clears:")
+    expect(body(e, "PVTI_a3") == "Work.", body(e, "PVTI_a3"))
+
+
+@test("owner: a second Owner: line cannot be planted (edit, add) or promoted (done, status, owner)")
+def _(e):
+    cur = body(e, "PVTI_a3")
+    planted = cur + "\nOwner: session s-two (box2). Others read only."
+    r = e.run("edit", "3", "--body-file", e.file("b", planted), "--since", _sha(cur), "--as", "s-one")
+    expect_code(r, 1, "edit:")
+    expect("after the first line" in r[2], r[2])
+    expect_code(e.run("add", "--title", "a", "--body-file", e.file("c", "x\n" + owner_body("z"))), 2, "add:")
+    st = standard()
+    st["projects"][0]["items"][2]["draft"]["body"] = planted   # put there in the web page
+    e.set(st)
+    for args in (["done", "3"], ["status", "3", "Todo"], ["owner", "3", "--clear"]):
+        r = e.run(*args, "--as", "s-one")
+        expect_code(r, 1, f"{args}:")
+    expect(body(e, "PVTI_a3") == planted, "unchanged")
+    r = e.run("check")
+    expect("Owner: line after the first line" in r[1], r[1])
+
+
+@test("owner: a CRLF body (web page) keeps its Owner line valid; done strips it cleanly")
+def _(e):
+    st = standard()
+    st["projects"][0]["items"][2]["draft"]["body"] = owner_body("s-one").replace("\n", "\r\n")
+    e.set(st)
+    expect_code(e.run("order", "3", "4", "--as", "s-one"), 0, "owner writes:")
+    expect_code(e.run("order", "3", "5", "--as", "x"), 1, "other refused:")
+    expect_code(e.run("done", "3", "--as", "s-one"), 0, "done:")
+    expect(body(e, "PVTI_a3") == "Work.\n\nLinks:\n- none yet", repr(body(e, "PVTI_a3")))
+
+
+@test("owner: control or bidi characters: --note refused (exit 2); a body on GitHub with one: "
+      "clean refusal, no traceback")
+def _(e):
+    for note in ("tab\there", "bidi \u202e x", "esc \x1b x"):
+        expect_code(e.run("status", "4", "In Progress", "--as", "me", "--note", note), 2, f"{note!r}:")
+    st = standard()
+    st["projects"][0]["items"][3]["draft"]["body"] = "pasted \x1b[31m red"
+    e.set(st)
+    r = e.run("done", "4", "--not-needed", "dup")
+    expect_code(r, 1)
+    expect("Traceback" not in r[2] and "not written" in r[2], r[2])
+    expect(e.writes() == [], "no write")
+
+
+@test("owner: exactly one of --set/--clear/--hand-to")
+def _(e):
+    expect_code(e.run("owner", "3"), 2, "none:")
+    expect_code(e.run("owner", "3", "--clear", "--set", "a"), 2, "two:")
+
+
+# ============================== edit =======================================================
+
+def _sha(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+@test("edit: unchanged since read: replaced, read back")
+def _(e):
+    new = "New text." + LINKS
+    r = e.run("edit", "4", "--body-file", e.file("b", new), "--since", _sha(body(e, "PVTI_a4")))
+    expect_code(r, 0)
+    expect(body(e, "PVTI_a4") == new, "replaced")
+
+
+@test("edit: changed since read: refused, both shown, nothing written")
+def _(e):
+    old = _sha(body(e, "PVTI_a4"))
+    e.fault(op="ItemRead", nth=1, mode="inject",
+            inject={"set_body": {"item": "PVTI_a4", "body": "Someone else's text."}})
+    r = e.run("edit", "4", "--body-file", e.file("b", "Mine."), "--since", old)
+    expect_code(r, 1)
+    expect("-Someone else's text." in r[2] and "+Mine." in r[2], r[2])
+    expect(body(e, "PVTI_a4") == "Someone else's text.", "not overwritten")
+    expect(e.writes() == [], "no write")
+
+
+@test("edit: the Owner line cannot be changed or dropped by edit; the owner keeps it")
+def _(e):
+    cur = body(e, "PVTI_a3")
+    expect_code(e.run("edit", "3", "--body-file", e.file("b", "No owner."), "--since", _sha(cur),
+                      "--as", "s-one"), 1, "drop:")
+    expect_code(e.run("edit", "4", "--body-file", e.file("c", owner_body("me")), "--since",
+                      _sha(body(e, "PVTI_a4"))), 1, "add:")
+    keep = cur.replace("Work.", "Work, more.")
+    expect_code(e.run("edit", "3", "--body-file", e.file("d", keep), "--since", _sha(cur)), 1,
+                "not owner:")
+    expect_code(e.run("edit", "3", "--body-file", e.file("d", keep), "--since", _sha(cur),
+                      "--as", "s-one"), 0, "owner:")
+    expect(body(e, "PVTI_a3") == keep, "kept the line")
+
+
+@test("edit: --since malformed: exit 2; a Done item's links can be edited")
+def _(e):
+    expect_code(e.run("edit", "1", "--body-file", e.file("b", "x"), "--since", "abc"), 2, "short:")
+    new = body(e, "PVTI_a1") + "\n- release: v1"
+    expect_code(e.run("edit", "1", "--body-file", e.file("c", new), "--since",
+                      _sha(body(e, "PVTI_a1"))), 0, "Done item:")
+
+
+# ============================== check ======================================================
+
+@test("check: a clean board: exit 0, no write")
+def _(e):
+    r = e.run("check")
+    expect_code(r, 0)
+    expect(e.writes() == [], "no write")
+    expect("0 problems" in r[1], r[1])
+
+
+@test("check: duplicate IDs: the oldest keeps it, newer ones get the next IDs")
+def _(e):
+    e.set(board([item(1, 1, "Done"), item(2, 2), item(3, 2), item(4, 3), item(5, 2)]))
+    r = e.run("check")
+    expect_code(r, 0)
+    expect([num(e, f"PVTI_a{n}") for n in range(1, 6)] == [1.0, 2.0, 4.0, 3.0, 5.0],
+           f"{[num(e, f'PVTI_a{n}') for n in range(1, 6)]}")
+
+
+@test("check: missing IDs: next free, oldest first; an owned item too (logged)")
+def _(e):
+    e.set(board([item(1, 1, "Done"), item(2, None), item(3, None, "In Progress", body=owner_body("z")),
+                 item(4, 2)]))
+    r = e.run("check")
+    expect_code(r, 0)
+    expect((num(e, "PVTI_a2"), num(e, "PVTI_a3")) == (3.0, 4.0), r[1])
+
+
+@test("check: a gap is reported (exit 1), never renumbered")
+def _(e):
+    e.set(board([item(1, 1), item(2, 2), item(3, 5)]))
+    r = e.run("check")
+    expect_code(r, 1)
+    expect("missing 3, 4" in r[1], r[1])
+    expect(e.writes() == [], "no write")
+
+
+@test("check: Order on a Done item is cleared; no Status, Owner on Done/Todo, archived, Issue, "
+      "broken ID or Order: reported")
+def _(e):
+    e.set(board([item(1, 1, "Done", 4), item(2, 2, None), item(3, 3, "Done", body=owner_body("q")),
+                 item(4, 4, archived=True), item(5, 5, typ="ISSUE"), item(6, 6.5),
+                 item(7, 7, "Todo", 1.5), item(8, 8, "Todo", body=owner_body("t"))]))
+    r = e.run("check")
+    expect_code(r, 1)
+    expect("PVTF_ord" not in e.it("PVTI_a1")["values"], "Order cleared")
+    for text in ("has no Status", "Done but has an Owner line", "archived", "ISSUE",
+                 "6.5", "Order 1.5", "Todo but has an Owner line"):
+        expect(text in r[1], f"reports {text!r}: {r[1]}")
+    expect(num(e, "PVTI_a6") == 6.5, "broken ID untouched")
+
+
+@test("check: an Issue or archived item without ID, or archived Done with Order: reported, not written")
+def _(e):
+    e.set(board([item(1, 1), item(2, None, typ="ISSUE"), item(3, None, "Done", archived=True),
+                 item(4, 4, "Done", 2, archived=True)]))
+    r = e.run("check")
+    expect_code(r, 1)
+    expect(e.writes() == [], "no write")
+    expect(r[1].count("never written") == 2 and "not a writable draft" in r[1], r[1])
+
+
+@test("check: the fixes are logged as check's, owner check skipped for them")
+def _(e):
+    e.set(board([item(1, 1), item(2, None, "In Progress", body=owner_body("z"))]))
+    expect_code(e.run("check"), 0)
+    expect(any(l["event"] == "write" and l["purpose"].startswith("check: ") for l in e.log()), "logged")
+
+
+@test("check --dry-run: says what it would fix, writes nothing, exit 1, no lock needed")
+def _(e):
+    e.set(board([item(1, 1, "Done", 4), item(2, None)]))
+    r = e.run("check", "--dry-run")
+    expect_code(r, 1)
+    expect("would fix" in r[1], r[1])
+    expect(e.writes() == [], "no write")
+
+
+@test("check: an item changed between the plan and its fix is skipped and reported")
+def _(e):
+    e.set(board([item(1, 1), item(2, None)]))
+    e.fault(op="ItemRead", nth=1, mode="inject",
+            inject={"set_value": {"item": "PVTI_a2", "field": "PVTF_id", "value": 2.0}})
+    r = e.run("check")
+    expect_code(r, 1)
+    expect("changed while check ran" in r[1], r[1])
+    expect(e.writes() == [], "no write")
+
+
+# ============================== safeguards in code =========================================
+
+@test("safeguard: gh.build_write refuses any mutation but the four (delete, archive, convert)")
+def _(e):
+    code = ("import sys; sys.path.insert(0, %r)\n"
+            "from ghboard import gh\n"
+            "bad = 0\n"
+            "for m in ('deleteProjectV2Item', 'archiveProjectV2Item', 'convertProjectV2DraftIssueItemToIssue',"
+            " 'updateProjectV2', 'deleteProjectV2'):\n"
+            "    try:\n"
+            "        gh.build_write([(m, {})])\n"
+            "    except ValueError:\n"
+            "        bad += 1\n"
+            "print(bad, sorted(gh.ALLOWED))\n") % REPO
+    p = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
+    expect(p.stdout.startswith("5 "), p.stdout + p.stderr)
+    expect(p.stdout.strip().endswith("['addProjectV2DraftIssue', 'clearProjectV2ItemFieldValue', "
+                                     "'updateProjectV2DraftIssue', 'updateProjectV2ItemFieldValue']"),
+           p.stdout)
+
+
+def _unit(code):
+    """Run Python with ghboard importable; the last line printed is the result."""
+    head = ("import sys; sys.path.insert(0, %r)\n"
+            "from ghboard import ops, rules\n"
+            "from ghboard.board import Board, Item\n"
+            "from ghboard.errors import BoardError\n"
+            "import json\n"
+            "cfg = json.loads(%r)\n"
+            "ctx = ops.Ctx(Board('t', cfg), 'me')\n"
+            "def item(**k):\n"
+            "    d = dict(pvti='PVTI_a1', type='DRAFT_ISSUE', archived=False, created_at='x',\n"
+            "             project_id='PVT_test1', draft_id='DI_a1', title='t', body='b',\n"
+            "             id_raw=None, order_raw=None, status_option='o_todo')\n"
+            "    d.update(k)\n"
+            "    return Item(**d)\n"
+            "def tries(it, changes, **kw):\n"
+            "    try:\n"
+            "        ops.guarded_write(ctx, it, changes, 'unit', **kw)\n"
+            "    except BoardError as e:\n"
+            "        return 'refused: ' + e.message\n"
+            "    return 'written'\n") % (REPO, json.dumps(CFG))
+    p = subprocess.run([sys.executable, "-I", "-c", head + code], capture_output=True, text=True,
+                       env={"PATH": "/nonexistent", "HOME": "/nonexistent"})
+    return p.stdout.strip().splitlines()[-1] if p.stdout.strip() else "no output: " + p.stderr[-500:]
+
+
+@test("safeguard: guarded_write refuses to change an ID the item has (or without id_from)")
+def _(e):
+    for case in ("print(tries(item(id_raw=4.0), {'id': 9}, id_from={'id': None}))",
+                 "print(tries(item(id_raw=None), {'id': 9}))",
+                 "print(tries(item(id_raw=4.0), {'id': 9}, id_from={'id': 5.0}))"):
+        r = _unit(case)
+        expect(r.startswith("refused: internal: refused to change the ID"), f"{case}: {r}")
+
+
+@test("safeguard: guarded_write refuses an item that did not pass the item check")
+def _(e):
+    for k in ("project_id='PVT_other1'", "type='ISSUE'", "archived=True", "draft_id=None"):
+        r = _unit(f"print(tries(item({k}), {{'status': 'Done'}}))")
+        expect(r.startswith("refused: internal: guarded_write needs"), f"{k}: {r}")
+
+
+@test("safeguard: no source file names a delete or archive mutation outside the allowed list")
+def _(e):
+    hits = []
+    for root in ("ghboard", "bin"):
+        for dirpath, _, files in os.walk(os.path.join(REPO, root)):
+            for fn in files:
+                if fn.endswith(".pyc"):
+                    continue
+                text = open(os.path.join(dirpath, fn), encoding="utf-8").read()
+                for m in re.findall(r"\b(?:delete|archive|unarchive|convert)ProjectV2\w*", text):
+                    hits.append(f"{fn}: {m}")
+    expect(not hits, f"{hits}")
+
+
+@test("safeguard: the ID of an item that has one is never changed (except check's duplicate fix)")
+def _(e):
+    # Every command on a clean board; then no ID differs.
+    before = {i["id"]: num(e, i["id"]) for i in e.proj()["items"]}
+    expect_code(e.run("done", "4"), 0, "done:")
+    expect_code(e.run("order", "5", "8"), 0, "order:")
+    expect_code(e.run("status", "5", "In Progress", "--as", "me"), 0, "status:")
+    expect_code(e.run("edit", "2", "--body-file", e.file("b", "x"), "--since",
+                      _sha(body(e, "PVTI_a2"))), 0, "edit:")
+    expect_code(e.run("check"), 0, "check:")
+    expect(len(e.writes()) == 4, f"{len(e.writes())} writes")
+    after = {k: num(e, k) for k in before}
+    expect(before == after, f"{before} -> {after}")
+
+
+@test("audit log: every write and its result, mode 600, in a mode 700 folder")
+def _(e):
+    expect_code(e.run("done", "4"), 0)
+    d = os.path.join(e.home, ".local", "state", "gh-board")
+    expect(stat.S_IMODE(os.stat(d).st_mode) == 0o700, "folder 700")
+    expect(stat.S_IMODE(os.stat(os.path.join(d, "t.log")).st_mode) == 0o600, "log 600")
+    events = [l["event"] for l in e.log()]
+    expect(events == ["write", "result"], f"{events}")
+    expect(e.log()[1]["outcome"] == "ok", "result ok")
+
+
+@test("source: ASCII-safe (no control, bidi or separator characters) in every tracked text file")
+def _(e):
+    bad = []
+    for dirpath, dirs, files in os.walk(REPO):
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
+        for fn in files:
+            path = os.path.join(dirpath, fn)
+            try:
+                text = open(path, encoding="utf-8").read()
+            except UnicodeDecodeError:
+                bad.append(f"{fn}: not UTF-8")
+                continue
+            for ch in set(text):
+                if (ord(ch) < 32 and ch not in "\n\t") or ch == "\x7f" or \
+                        0x2028 <= ord(ch) <= 0x202e or 0x2066 <= ord(ch) <= 0x2069 or ch in "\u200e\u200f\u061c":
+                    bad.append(f"{os.path.relpath(path, REPO)}: U+{ord(ch):04X}")
+    expect(not bad, f"{bad}")
+
+
+# ============================== init =======================================================
+
+def _init_env(e, **proj):
+    path = os.path.join(e.cfgdir, "t.json")
+    if os.path.exists(path):
+        os.remove(path)
+    st = standard()
+    st["projects"][0].update(proj)
+    e.set(st)
+
+
+@test("init --print: shows the config read from GitHub, writes nothing")
+def _(e):
+    _init_env(e)
+    r = e.run("init", "t", "--number", "3", "--print")
+    expect_code(r, 0)
+    shown = json.loads(r[1].split("\n", 1)[1])
+    expect(shown == CFG, f"{shown}")
+    expect(not os.path.exists(os.path.join(e.cfgdir, "t.json")), "not written")
+    expect(e.writes() == [], "no write to GitHub")
+
+
+@test("init: no terminal to answer: not written, exit 1")
+def _(e):
+    _init_env(e)
+    p = subprocess.run([GHB, "init", "t", "--number", "3"], capture_output=True, cwd=e.work,
+                       env=e.env(), input=b"y\n", start_new_session=True)
+    expect(p.returncode == 1, f"exit {p.returncode}: {p.stderr.decode()}")
+    expect(not os.path.exists(os.path.join(e.cfgdir, "t.json")), "not written")
+
+
+def _run_tty(e, args, answer):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.chdir(e.work)
+        os.execve(GHB, [GHB, *args], e.env())
+    out, sent, end = b"", False, time.monotonic() + 30
+    while time.monotonic() < end:
+        r, _, _ = select.select([fd], [], [], 0.2)
+        if r:
+            try:
+                chunk = os.read(fd, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            out += chunk
+        if not sent and b"[y/N]" in out:
+            os.write(fd, answer)
+            sent = True
+    _, status = os.waitpid(pid, 0)
+    return os.waitstatus_to_exitcode(status), out.decode(errors="replace")
+
+
+@test("init: 'y' typed on the terminal writes the config, mode 600; 'n' does not")
+def _(e):
+    _init_env(e)
+    code, out = _run_tty(e, ["init", "t", "--number", "3"], b"n\n")
+    expect(code == 1 and not os.path.exists(os.path.join(e.cfgdir, "t.json")), f"n: {code} {out}")
+    code, out = _run_tty(e, ["init", "t", "--number", "3"], b"y\n")
+    path = os.path.join(e.cfgdir, "t.json")
+    expect(code == 0 and os.path.exists(path), f"y: {code} {out}")
+    expect(stat.S_IMODE(os.stat(path).st_mode) == 0o600, "mode 600")
+    expect(json.load(open(path)) == CFG, "content")
+    expect_code(e.run("check"), 0, "the new config works:")
+
+
+@test("init: refused: public, never list, existing config, wrong or missing fields")
+def _(e):
+    _init_env(e, public=True)
+    expect_code(e.run("init", "t", "--number", "3", "--print"), 3, "public:")
+    _init_env(e)
+    nv = os.path.join(e.cfgdir, "never.json")
+    with open(nv, "w") as f:
+        f.write("[3]")
+    os.chmod(nv, 0o600)
+    expect_code(e.run("init", "t", "--number", "3", "--print"), 3, "never:")
+    os.remove(nv)
+    e.write_cfg("t", CFG)
+    expect_code(e.run("init", "t", "--number", "3", "--print"), 1, "exists:")
+    os.remove(os.path.join(e.cfgdir, "t.json"))
+    for fields in (FIELDS[1:], [dict(FIELDS[0], options=FIELDS[0]["options"] + [{"id": "o_x", "name": "Blocked"}])] + FIELDS[1:],
+                   [FIELDS[0], dict(FIELDS[1], dataType="TEXT"), FIELDS[2]],
+                   FIELDS + [dict(FIELDS[1], id="PVTF_id2")]):
+        _init_env(e, fields=fields)
+        e.write_cfg("x", CFG)  # keep another config around: init must not care
+        os.remove(os.path.join(e.cfgdir, "x.json"))
+        expect_code(e.run("init", "t", "--number", "3", "--print"), 1, f"fields {[f['name'] for f in fields]}:")
+    expect_code(e.run("init", "t", "--number", "9", "--print"), 3, "no such Project:")
+    expect_code(e.run("init", "Bad_Name", "--number", "3", "--print"), 2, "bad name:")
+
+
+# ============================== CLI ========================================================
+
+@test("cli: no command, unknown command, bad option: exit 2; --version")
+def _(e):
+    expect_code(e.run(), 2, "none:")
+    expect_code(e.run("delete", "4"), 2, "delete:")
+    expect_code(e.run("archive", "4"), 2, "archive:")
+    expect_code(e.run("list", "--bogus"), 2, "bogus:")
+    r = e.run("--version")
+    expect_code(r, 0)
+    expect(re.fullmatch(r"\d+\.\d+\.\d+\n", r[1]), r[1])
+
+
+@test("cli: runs isolated: a json.py in the folder and PYTHONPATH are not loaded")
+def _(e):
+    with open(os.path.join(e.work, "json.py"), "w") as f:
+        f.write("raise SystemExit('planted json.py loaded')\n")
+    e.extra_env["PYTHONPATH"] = e.work
+    r = e.run("list")
+    expect_code(r, 0)
+
+
+# ============================== runner =====================================================
+
+def main():
+    for name, fn in TESTS:
+        if not ONLY.search(name):
+            continue
+        e = Env()
+        try:
+            fn(e)
+            g = e.guard()
+            if g:
+                raise Fail("guard: " + "; ".join(g))
+            print(f"  ok    {name}", flush=True)
+            results["pass"] += 1
+        except Fail as f:
+            print(f"  FAIL  {name}\n        {str(f)[:3000]}", flush=True)
+            results["fail"] += 1
+        except Exception:
+            print(f"  FAIL  {name}\n        {traceback.format_exc()[-3000:]}", flush=True)
+            results["fail"] += 1
+        finally:
+            e.close()
+        if STOP and results["fail"]:
+            sys.exit(1)
+    print(f"gh-board tests: {results['pass']} passed, {results['fail']} failed")
+    sys.exit(0 if results["fail"] == 0 and results["pass"] > 0 else 1)
+
+
+if __name__ == "__main__":
+    main()
