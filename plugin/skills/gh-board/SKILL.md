@@ -1,6 +1,6 @@
 ---
 name: gh-board
-description: Read or change this folder's planning board (a private GitHub Project of draft items with ID, Status and Order). Use before listing, adding, claiming, ordering, editing or finishing a board item, or when a task names "item N".
+description: Read or change this folder's planning board (a private GitHub Project of draft items with ID, Status and Order). Use before listing, adding, claiming, ordering, editing, noting on (posting or commenting on) or finishing a board item, or when a task names "item N".
 ---
 
 # gh-board: this folder's planning board
@@ -39,12 +39,16 @@ gh-board status N Todo --as NAME                # stop working on it: Owner line
 gh-board order N 2 --as NAME                    # or: order N --clear
 gh-board owner N --hand-to OTHER --as NAME      # or: --clear, or --set NAME on an ownerless item
 gh-board done N --as NAME [--not-needed REASON] # Done, Order cleared, Owner line removed
+gh-board done N --note-file F --as NAME         # the same, and the close note, in one write
+gh-board note N --body-file F --as NAME         # dated note above Links:; the rest stays as is
 gh-board edit N --body-file F --since SHA --as NAME   # SHA from show; refused if it changed
 gh-board check --dry-run                        # the board rules; `check` without --dry-run
                                                 # fixes IDs and Order: ask the person first
 ```
 
-`--body-file -` reads stdin. Before your first write in a session, run `gh-board check
+To post, comment or leave a note on an item, use `note` (never `edit` to append): it keeps the
+body byte for byte and writes a repeat once. A note may not have a line starting `Owner:` or
+`Links:`. `--body-file -` reads stdin. Before your first write in a session, run `gh-board check
 --dry-run` and `gh-board list`, and report anything unexpected.
 
 ## Exit codes
@@ -54,4 +58,5 @@ gh-board check --dry-run                        # the board rules; `check` witho
 - 2 usage or config error.
 - 3 safeguard stop (wrong repo, Project or item): stop and tell the person.
 - 4 outcome unknown: run `gh-board check` and `gh-board show N` before anything else; never
-  rerun an `add` blindly (it would add the item twice).
+  rerun an `add` blindly (it would add the item twice). A `note` rerun is safe: a note already
+  there is not written again.

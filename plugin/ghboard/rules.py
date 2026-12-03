@@ -109,6 +109,86 @@ def check_body(body):
     return body
 
 
+def check_body_exact(body):
+    """check_body, but the body is kept as it is (CRLF too): for a write that must leave every
+    byte of the old body in place (note, done --note-file)."""
+    check_body(body)
+    if len(body) > MAX_BODY:
+        raise ValueError(f"body is {len(body)} characters, over {MAX_BODY}: link a file instead")
+    return body
+
+
+# -- notes: "Note DATE (session NAME):" and its text, inserted above the last Links: line ------
+
+NOTE_HEADER = re.compile(r"^Note (\d{4}-\d{2}-\d{2}) \(session ([A-Za-z0-9][A-Za-z0-9._-]{0,63})\):$")
+
+
+def check_note(text):
+    """A note's text (already clean_text'ed: LF, no control character), blank lines around it
+    dropped. Refused (ValueError): empty, or a line a reader or gh-board would take for something
+    else (an Owner line, the Links: line, a note header)."""
+    lines = text.split("\n")
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not lines:
+        raise ValueError("the note is empty")
+    for l in lines:
+        if l.startswith("Owner:"):
+            raise ValueError("a note line starts with Owner: (only line 1 of a body may be an "
+                             "Owner line, and only gh-board writes it)")
+        if l.startswith("Links:"):
+            raise ValueError("a note line starts with Links: (the item has one Links: line, at "
+                             "the end; edit it with gh-board edit)")
+        if NOTE_HEADER.match(l):
+            raise ValueError("a note line looks like a note header")
+    return "\n".join(lines)
+
+
+def eol_of(body):
+    return "\r\n" if "\r\n" in body else "\n"
+
+
+def note_present(body, name, note):
+    """True if `body` already has this session's note with exactly this text."""
+    lines = body.replace("\r\n", "\n").split("\n")
+    nl = note.split("\n")
+    for i, l in enumerate(lines):
+        m = NOTE_HEADER.match(l)
+        if m and m.group(2) == name and lines[i + 1:i + 1 + len(nl)] == nl:
+            end = i + 1 + len(nl)
+            if end == len(lines) or lines[end] == "":
+                return True
+    return False
+
+
+def with_note(body, name, date, note):
+    """`body` with the note block inserted above its last Links: line (at the end if it has
+    none). Every byte of `body` stays: the result is before + block + after, where body ==
+    before + after. Lines of the block end like the body's (CRLF if the body has any)."""
+    if not NAME.match(name) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
+        raise ValueError("internal: bad note name or date")
+    eol = eol_of(body)
+    block = eol.join([f"Note {date} (session {name}):"] + note.split("\n"))
+    at, off = None, 0
+    for l in body.split("\n"):
+        if l.startswith("Links:"):
+            at = off
+        off += len(l) + 1
+    before, after = (body, "") if at is None else (body[:at], body[at:])
+    if not before or before.endswith(eol + eol) or before.endswith("\n\n"):
+        sep = ""
+    elif before.endswith("\n"):
+        sep = eol
+    else:
+        sep = eol + eol
+    new = before + sep + block + (eol + eol if after else "") + after
+    if not (new.startswith(before) and new.endswith(after) and len(new) > len(body)):
+        raise ValueError("internal: the note would change the body around it")
+    return new
+
+
 def int_value(v):
     """The integer of a number field's value, or None if it has none or is not a whole number >= 1."""
     if v is None or not isinstance(v, (int, float)) or isinstance(v, bool):

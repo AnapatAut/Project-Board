@@ -83,6 +83,15 @@ def parser():
     s = sub.add_parser("done", parents=[common], help="Done, Order cleared, Owner line removed")
     s.add_argument("item")
     s.add_argument("--not-needed", metavar="REASON")
+    s.add_argument("--note-file", metavar="F",
+                   help="also add this note (a file, or - for stdin), in the same write; needs --as")
+
+    s = sub.add_parser("note", parents=[common],
+                       help="add a dated note above the Links: line; the rest of the body stays")
+    s.add_argument("item")
+    s.add_argument("--body-file", required=True, help="a file, or - for stdin")
+    s.add_argument("--since", metavar="SHA256",
+                   help="refused unless the body still has this body-sha256 (from show)")
 
     s = sub.add_parser("edit", parents=[common], help="replace a body, only if unchanged since read")
     s.add_argument("item")
@@ -103,7 +112,7 @@ def run(argv):
                          .read_text())["version"])
         return 0
     if a.cmd is None:
-        raise UsageError("give a command: init, list, show, add, status, order, owner, done, edit, check")
+        raise UsageError("give a command: init, list, show, add, status, order, owner, done, note, edit, check")
     if a.cmd == "init":
         return cmd_init(a.board, a.number, a.repo, a.print_only)
     name, cfg, scope_note = config.pick(a.board, a.override)
@@ -123,7 +132,9 @@ def run(argv):
     if a.cmd == "owner":
         return ops.cmd_owner(ctx, a.item, a.set_name, a.clear, a.hand_to, a.machine, a.note)
     if a.cmd == "done":
-        return ops.cmd_done(ctx, a.item, a.not_needed)
+        return ops.cmd_done(ctx, a.item, a.not_needed, a.note_file)
+    if a.cmd == "note":
+        return ops.cmd_note(ctx, a.item, a.body_file, a.since)
     if a.cmd == "edit":
         return ops.cmd_edit(ctx, a.item, a.body_file, a.since)
     if a.cmd == "check":

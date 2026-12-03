@@ -23,6 +23,9 @@ Python 3 (standard library only), calling `gh api graphql` (gh does the login). 
   line 1 would make it the owner). A CRLF line end (web page) is fine.
 - A body is at most 65,000 characters (link a file for longer text); no control or bidi
   characters.
+- **Notes**: `note` adds a dated block `Note DATE (session NAME):` and its text above the last
+  `Links:` line (at the end if there is none); every byte of the body around it stays as it
+  was (CRLF too). The same note twice from one session is written once.
 
 ## Safeguards (every command; not optional)
 
@@ -154,7 +157,8 @@ of this folder's repo), `--as NAME` (this session), `--override` (a person only,
 | `status ITEM Todo\|"In Progress"` | In Progress needs `--as` and writes the Owner line; Todo removes it (the owner stops). Done: use `done` |
 | `order ITEM N` / `order ITEM --clear` | only Todo/In Progress items get an Order |
 | `owner ITEM --set NAME` / `--hand-to NAME` / `--clear` | claim an ownerless In Progress item; the owner hands over or clears |
-| `done ITEM [--not-needed REASON]` | Status Done, Order cleared, Owner line removed, in one write; `--not-needed` puts `Not needed: REASON` first |
+| `done ITEM [--not-needed REASON] [--note-file F]` | Status Done, Order cleared, Owner line removed, in one write; `--not-needed` puts `Not needed: REASON` first; `--note-file` (needs `--as`) also adds that note, as `note` does, in the same write |
+| `note ITEM --body-file F [--since SHA]` | needs `--as`: add the note in F (`-` for stdin) above the `Links:` line, dated (UTC) and signed with the session; the rest of the body is kept byte for byte. Same owner rule as `edit`. Refused: an empty note, a line starting `Owner:` or `Links:` or looking like a note header, a body that would pass 65,000 characters (it says how many are left), and with `--since`, a body changed since `show`. The same note again prints `already there` and writes nothing, so a rerun after exit 4 is safe |
 | `edit ITEM --body-file F --since SHA` | replace the body only if its sha256 is still SHA (from `show`); else refused and both shown. The Owner line cannot change through edit |
 | `check [--dry-run]` | the board rules: duplicate ID (newer gets the next ID), missing ID (next ID, oldest first), Order on Done (cleared) are fixed; a gap, no Status, an Owner line on Done/Todo, a malformed Owner line, an archived or non-draft item, a broken ID or Order are reported. Notes (no effect on the exit): In Progress without owner, no `Links:` line |
 
@@ -168,8 +172,8 @@ error · 3 safeguard stop · 4 a write whose outcome is unknown: run `gh-board c
 - The lock queues sessions on one machine. A session on another machine can take the same ID
   at the same moment; `add` runs the ID check right after and the newer item is renumbered
   (it prints the final number).
-- GitHub has no conditional write: `edit --since` re-reads the body just before writing, which
-  leaves about a second in which another write can slip in.
+- GitHub has no conditional write: `edit --since` and `note` re-read the body just before
+  writing, which leaves about a second in which another write can slip in.
 - A token with the `project` scope reaches every Project of its user; the safeguards above stop
   mistakes, not a session that sets out to go around gh-board. Claude Code deny rules for raw
   `gh api graphql` and `gh project` commands help against accidents only (prefix matching).

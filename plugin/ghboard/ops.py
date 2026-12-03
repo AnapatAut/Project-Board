@@ -6,6 +6,7 @@ A write is sent once and never retried: after any error the item is read back, a
 result says exactly what landed. Writes to a board run under its lock (lock.BoardLock).
 """
 
+import datetime
 import difflib
 import socket
 import sys
@@ -69,12 +70,14 @@ def label(it):
     return f"item {it.num}" if it.num is not None else it.pvti
 
 
-def guarded_write(ctx, it, changes, purpose, id_from=None, skip_owner_check=False):
+def guarded_write(ctx, it, changes, purpose, id_from=None, skip_owner_check=False,
+                  exact_body=False):
     """Write changes to item `it` (fresh from board.read_item(for_write=True)).
 
     changes: any of body (str), status (name), order (int, or None to clear), id (int).
     id: allowed only with id_from equal to the item's current ID value (None: it has none; a
-    number: a duplicate check renumbers). Returns the item as read back.
+    number: a duplicate check renumbers). exact_body: the body is sent as it is (CRLF kept)
+    instead of normalized. Returns the item as read back.
     """
     global WRITE_SENT
     cfg, b = ctx.cfg, ctx.board
@@ -96,7 +99,7 @@ def guarded_write(ctx, it, changes, purpose, id_from=None, skip_owner_check=Fals
     pid, iid = cfg["project"], it.pvti
     if "body" in changes:
         try:
-            body = rules.check_body(changes["body"])
+            body = (rules.check_body_exact if exact_body else rules.check_body)(changes["body"])
         except ValueError as e:
             raise Refused(f"{label(it)}: not written: the new body {e} (its text on GitHub may "
                           "have it: fix it with gh-board edit or in the web page)")
@@ -479,7 +482,57 @@ def cmd_owner(ctx, ref, set_name, clear, hand_to, machine, note):
     return 0
 
 
-def cmd_done(ctx, ref, not_needed):
+def _today():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+
+
+def _read_note(ctx, path):
+    """The note text from a file (or - for stdin), checked; nothing is read from GitHub yet."""
+    if not ctx.as_name:
+        raise UsageError("a note needs --as NAME (your exact session name): it is signed with it")
+    text = _read_body_file(path)
+    try:
+        return rules.check_note(text)
+    except ValueError as e:
+        raise Refused(f"note not written: {e}")
+
+
+def _add_note(it, body, ctx, note, date):
+    """`body` with the note in it, or None if this session's same note is already there."""
+    if rules.note_present(body, ctx.as_name, note):
+        return None
+    new = rules.with_note(body, ctx.as_name, date, note)
+    if len(new) > rules.MAX_BODY:
+        room = rules.MAX_BODY - (len(new) - len(note))
+        raise Refused(f"{label(it)}: note not written: the body would be {len(new)} characters, "
+                      f"over {rules.MAX_BODY}: {max(room, 0)} characters are left for the note "
+                      f"(it has {len(note)}): link a file instead")
+    return new
+
+
+def cmd_note(ctx, ref, body_file, since=None):
+    b = ctx.board
+    if since is not None:
+        _check_since(since)
+    note = _read_note(ctx, body_file)
+    date = _today()
+    with BoardLock(b.name):
+        it = _fresh(ctx, ref)
+        owner_check(ctx, it, "note")
+        if since is not None and rules.sha(it.body or "") != since:
+            raise Refused(f"{label(it)}: the body changed since you read it (its body-sha256 is "
+                          f"not --since): nothing written. Read it again (gh-board show)")
+        new = _add_note(it, it.body or "", ctx, note, date)
+        if new is None:
+            out(f"{label(it)}: already there: this note of session {ctx.as_name} (nothing written)")
+            return 0
+        now = guarded_write(ctx, it, {"body": new}, "note", skip_owner_check=True,
+                            exact_body=True)
+    out(f"{label(now)}: note added (body-sha256 {rules.sha(now.body or '')})")
+    return 0
+
+
+def cmd_done(ctx, ref, not_needed, note_file=None):
     b = ctx.board
     if not_needed is not None:
         try:
@@ -488,32 +541,47 @@ def cmd_done(ctx, ref, not_needed):
             raise UsageError(str(e))
         if not not_needed or len(not_needed) > 500:
             raise UsageError("--not-needed needs a reason of 1 to 500 characters")
+    note = _read_note(ctx, note_file) if note_file is not None else None
+    date = _today()
     with BoardLock(b.name):
         it = _fresh(ctx, ref)
-        body = rules.strip_owner(it.body or "")
+        cur = it.body or ""
+        body = rules.strip_owner(cur)
         if not_needed is not None:
             line = f"Not needed: {not_needed}"
-            if rules.first_line(body) != line:
-                body = line + "\n\n" + body
+            if rules.first_line(body).rstrip("\r") != line:
+                sep = rules.eol_of(cur) if note is not None else "\n"
+                body = line + sep + sep + body
+        noted = False
+        if note is not None:
+            owner_check(ctx, it, "done")
+            with_it = _add_note(it, body, ctx, note, date)
+            if with_it is not None:
+                body, noted = with_it, True
         changes = {}
-        if body != (it.body or ""):
+        if body != cur:
             changes["body"] = body
         if b.status_of(it) != "Done":
             changes["status"] = "Done"
         if it.order_raw is not None:
             changes["order"] = None
         if not changes:
-            out(f"{label(it)}: already Done")
+            out(f"{label(it)}: already Done" + (" (the note is already there)" if note else ""))
             return 0
-        now = guarded_write(ctx, it, changes, "done")
-    out(f"{label(now)}: Done")
+        now = guarded_write(ctx, it, changes, "done", skip_owner_check=note is not None,
+                            exact_body=note is not None)
+    out(f"{label(now)}: Done" + (", note added" if noted else ""))
     return 0
+
+
+def _check_since(since):
+    if not isinstance(since, str) or len(since) != 64 or any(c not in "0123456789abcdef" for c in since):
+        raise UsageError("--since is the body-sha256 that gh-board show printed (64 hex)")
 
 
 def cmd_edit(ctx, ref, body_file, since):
     b = ctx.board
-    if not isinstance(since, str) or len(since) != 64 or any(c not in "0123456789abcdef" for c in since):
-        raise UsageError("--since is the body-sha256 that gh-board show printed (64 hex)")
+    _check_since(since)
     new = _read_body_file(body_file)
     with BoardLock(b.name):
         it = _fresh(ctx, ref)

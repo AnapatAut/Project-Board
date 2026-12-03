@@ -1150,6 +1150,250 @@ def _(e):
                       _sha(body(e, "PVTI_a1"))), 0, "Done item:")
 
 
+# ============================== note =======================================================
+
+_NOTE_HDR = re.compile(r"Note \d{4}-\d{2}-\d{2} \(session ([A-Za-z0-9._-]+)\):")
+
+
+def _cut_note(new, old):
+    """new without one inserted part: the result must be old (every old byte kept, in order)."""
+    i = 0
+    while i < len(old) and i < len(new) and old[i] == new[i]:
+        i += 1
+    tail = len(old) - i
+    return new[:i] + (new[len(new) - tail:] if tail else ""), new[i:len(new) - tail]
+
+
+@test("note: added above the Links: line; the old body byte-identical; read back")
+def _(e):
+    old = body(e, "PVTI_a4")
+    r = e.run("note", "4", "--body-file", e.file("n", "Closed: done in abc1234.\n"), "--as", "me")
+    expect_code(r, 0)
+    new = body(e, "PVTI_a4")
+    kept, added = _cut_note(new, old)
+    expect(kept == old and _sha(kept) == _sha(old), "old body kept")
+    expect(re.fullmatch(r"Note \d{4}-\d{2}-\d{2} \(session me\):\nClosed: done in abc1234\.\n\n",
+                        added), repr(added))
+    expect(new.endswith("\n\nLinks:\n- none yet"), "Links: still last")
+    expect(f"body-sha256 {_sha(new)}" in r[1], r[1])
+    expect(len(e.writes()) == 1, "one write")
+
+
+@test("note: a CRLF body keeps every byte (Owner line too); the note uses CRLF; owner only")
+def _(e):
+    old = ("Owner: session s-one (box1, since today). Others read only.\r\n\r\nWork.\r\n\r\n"
+           "Links:\r\n- a\r\n")
+    st = standard()
+    st["projects"][0]["items"][2]["draft"]["body"] = old
+    e.set(st)
+    expect_code(e.run("note", "3", "--body-file", e.file("n", "x"), "--as", "other"), 1, "other:")
+    expect(e.writes() == [], "no write")
+    expect_code(e.run("note", "3", "--body-file", e.file("n", "two\nlines"), "--as", "s-one"), 0)
+    new = body(e, "PVTI_a3")
+    kept, added = _cut_note(new, old)
+    expect(kept == old, repr(new))
+    expect(re.fullmatch(r"Note \S+ \(session s-one\):\r\ntwo\r\nlines\r\n\r\n", added), repr(added))
+
+
+@test("note: no Links: line: at the end; the last Links: line when there are two")
+def _(e):
+    st = standard()
+    st["projects"][0]["items"][3]["draft"]["body"] = "No links here."
+    st["projects"][0]["items"][4]["draft"]["body"] = "Links: a\nmore\nLinks: b"
+    e.set(st)
+    expect_code(e.run("note", "4", "--body-file", e.file("n", "n4"), "--as", "me"), 0, "4:")
+    expect(re.fullmatch(r"No links here\.\n\nNote \S+ \(session me\):\nn4", body(e, "PVTI_a4")),
+           repr(body(e, "PVTI_a4")))
+    expect_code(e.run("note", "5", "--body-file", e.file("n", "n5"), "--as", "me"), 0, "5:")
+    expect(re.fullmatch(r"Links: a\nmore\n\nNote \S+ \(session me\):\nn5\n\nLinks: b",
+                        body(e, "PVTI_a5")), repr(body(e, "PVTI_a5")))
+
+
+@test("note: Owner:, Links:, a note header, empty: refused (exit 1), nothing sent")
+def _(e):
+    for text in ("ok\nOwner: session me (x). Others read only.", "Owner: me", "see\nLinks: x",
+                 "Note 2026-01-01 (session me):", "", "\n  \n\n"):
+        r = e.run("note", "4", "--body-file", e.file("n", text), "--as", "me")
+        expect_code(r, 1, f"{text!r}:")
+        expect("note not written" in r[2], r[2])
+    expect(e.calls() == [], "no gh call at all")
+
+
+@test("note: control or bidi characters: refused (exit 2), nothing sent")
+def _(e):
+    for text in ("a\x1b]0;x\x07", "a\u202eb", "a\rb", "a\u2028b"):
+        r = e.run("note", "4", "--body-file", e.file("n", text), "--as", "me")
+        expect_code(r, 2, f"{text!r}:")
+    expect(e.calls() == [], "no gh call at all")
+
+
+@test("note: over 65,000 characters: refused with the characters left; at the limit: written")
+def _(e):
+    old = "x" * 60000 + LINKS
+    st = standard()
+    st["projects"][0]["items"][3]["draft"]["body"] = old
+    e.set(st)
+    room = 65000 - (len(old) + len("Note 2026-01-01 (session me):") + 3)
+    r = e.run("note", "4", "--body-file", e.file("n", "y" * (room + 1)), "--as", "me")
+    expect_code(r, 1, "over:")
+    expect(f"{room} characters are left for the note" in r[2], r[2])
+    expect(e.writes() == [], "no write")
+    expect_code(e.run("note", "4", "--body-file", e.file("n", "y" * room), "--as", "me"), 0,
+                "at the limit:")
+    expect(len(body(e, "PVTI_a4")) == 65000, str(len(body(e, "PVTI_a4"))))
+
+
+@test("note: the same note again: already there, exit 0, no write; another session's: added")
+def _(e):
+    f = e.file("n", "Closed.\n")
+    expect_code(e.run("note", "4", "--body-file", f, "--as", "me"), 0, "first:")
+    once = body(e, "PVTI_a4")
+    r = e.run("note", "4", "--body-file", f, "--as", "me")
+    expect_code(r, 0, "again:")
+    expect("already there" in r[1], r[1])
+    expect(len(e.writes()) == 1 and body(e, "PVTI_a4") == once, "no second write")
+    expect_code(e.run("note", "4", "--body-file", f, "--as", "other"), 0, "other:")
+    expect(len(_NOTE_HDR.findall(body(e, "PVTI_a4"))) == 2, body(e, "PVTI_a4"))
+
+
+@test("note: no answer on the write (502): exit 4; a rerun after a late landing: already there")
+def _(e):
+    f = e.file("n", "Closed.")
+    e.fault(op="Write:updateProjectV2DraftIssue", mode="502")
+    expect_code(e.run("note", "4", "--body-file", f, "--as", "me"), 4, "502:")
+    e.set(standard())
+    e.fault(op="Write:updateProjectV2DraftIssue", mode="502-late")
+    expect_code(e.run("note", "4", "--body-file", f, "--as", "me"), 4, "502-late:")
+    r = e.run("note", "4", "--body-file", f, "--as", "me")
+    expect_code(r, 0, "rerun:")
+    expect("already there" in r[1], r[1])
+    expect(len(_NOTE_HDR.findall(body(e, "PVTI_a4"))) == 1, "one note")
+
+
+@test("note: the read back does not show the note: exit 4")
+def _(e):
+    e.fault(op="ItemRead", nth=2, mode="inject",
+            inject={"set_body": {"item": "PVTI_a4", "body": "Someone else's text."}})
+    r = e.run("note", "4", "--body-file", e.file("n", "Closed."), "--as", "me")
+    expect_code(r, 4)
+
+
+@test("note: --since: refused if the body changed since read, nothing written; malformed: exit 2")
+def _(e):
+    old = _sha(body(e, "PVTI_a4"))
+    expect_code(e.run("note", "4", "--body-file", e.file("n", "x"), "--as", "me", "--since",
+                      "abc"), 2, "malformed:")
+    e.fault(op="ItemRead", nth=1, mode="inject",
+            inject={"set_body": {"item": "PVTI_a4", "body": "Someone else's text."}})
+    r = e.run("note", "4", "--body-file", e.file("n", "x"), "--as", "me", "--since", old)
+    expect_code(r, 1, "changed:")
+    expect("changed since you read it" in r[2], r[2])
+    expect(e.writes() == [], "no write")
+    expect_code(e.run("note", "4", "--body-file", e.file("n", "x"), "--as", "me", "--since",
+                      _sha(body(e, "PVTI_a4"))), 0, "unchanged:")
+
+
+@test("note: another Project's item, an Issue item, an archived item: exit 3, no write")
+def _(e):
+    st = standard()
+    st["projects"][0]["items"] += [item(6, 6, typ="ISSUE"), item(7, 7, archived=True)]
+    e.set(st)
+    for ref in ("PVTI_o1", "PVTI_a900", "PVTI_a6", "PVTI_a7", "6", "7"):
+        expect_code(e.run("note", ref, "--body-file", e.file("n", "x"), "--as", "me"), 3,
+                    f"{ref}:")
+    expect(e.writes() == [], "no write")
+
+
+@test("note: --as is required (exit 2, no gh call); Todo and Done items take any session's note")
+def _(e):
+    expect_code(e.run("note", "4", "--body-file", e.file("n", "x")), 2, "no --as:")
+    expect(e.calls() == [], "no gh call")
+    expect_code(e.run("note", "1", "--body-file", e.file("n", "x"), "--as", "me"), 0, "Done:")
+    expect(e.it("PVTI_a1")["values"]["PVTSSF_st"] == ST["Done"], "still Done")
+
+
+@test("note: the audit log has the write (purpose note) and its result, once")
+def _(e):
+    expect_code(e.run("note", "4", "--body-file", e.file("n", "x"), "--as", "me"), 0)
+    expect_code(e.run("note", "4", "--body-file", e.file("n", "x"), "--as", "me"), 0, "again:")
+    log = e.log()
+    w = [l for l in log if l.get("event") == "write" and l.get("purpose") == "note"]
+    res = [l for l in log if l.get("event") == "result"]
+    expect(len(w) == 1 and len(res) == 1 and res[0].get("outcome") == "ok", json.dumps(log))
+    expect(w[0].get("session") == "me", json.dumps(w[0]))
+
+
+@test("note: rules.with_note keeps every byte of any body (unit)")
+def _(e):
+    bodies = ["", "a", "a\n", "a\n\n", "Links: x", "x\r\nLinks: y", "a\r\n\r\nLinks:\r\n- b\r\n",
+              "Owner: session me (b). Others read only.\n\nw\n\nLinks:\n- a\nLinks: b",
+              "a\nb\r\nLinks: c", "\n\n\nLinks:"]
+    code = ("bodies = json.loads(%r)\n"
+            "bad = []\n"
+            "for b in bodies:\n"
+            "    n = rules.with_note(b, 'me', '2026-01-02', 'x\\ny')\n"
+            "    i = next((k for k in range(len(b)) if n[k] != b[k]), len(b))\n"
+            "    t = len(b) - i\n"
+            "    if n[:i] + (n[len(n) - t:] if t else '') != b or not rules.note_present(n, 'me', 'x\\ny'):\n"
+            "        bad.append(b)\n"
+            "    if rules.note_present(b, 'me', 'x\\ny'):\n"
+            "        bad.append('present before: ' + b)\n"
+            "print('bad', json.dumps(bad))\n") % json.dumps(bodies)
+    r = _unit(code)
+    expect(r == "bad []", r)
+
+
+@test("note: guarded_write's exact body counts CRLF as two characters (unit)")
+def _(e):
+    r = _unit("print(tries(item(), {'body': 'a\\r\\n' * 21667}, exact_body=True))")
+    expect(r.startswith("refused: ") and "65001 characters" in r, r)
+
+
+# ============================== done --note-file ===========================================
+
+@test("done --note-file: one write: Owner line gone, note above Links:, Done, Order cleared")
+def _(e):
+    old = body(e, "PVTI_a3")
+    r = e.run("done", "3", "--note-file", e.file("n", "Closed in abc."), "--as", "s-one")
+    expect_code(r, 0)
+    expect("note added" in r[1], r[1])
+    new = body(e, "PVTI_a3")
+    kept, added = _cut_note(new, old.split("\n\n", 1)[1])
+    expect(kept == old.split("\n\n", 1)[1], repr(new))
+    expect(re.fullmatch(r"Note \S+ \(session s-one\):\nClosed in abc\.\n\n", added), repr(added))
+    v = e.it("PVTI_a3")["values"]
+    expect(v["PVTSSF_st"] == ST["Done"] and "PVTF_ord" not in v, f"{v}")
+    expect(len(e.writes()) == 1, f"{len(e.writes())} writes")
+
+
+@test("done --note-file: another session's item refused; CRLF kept; --not-needed too; again: no write")
+def _(e):
+    expect_code(e.run("done", "3", "--note-file", e.file("n", "x"), "--as", "other"), 1, "other:")
+    expect_code(e.run("done", "3", "--note-file", e.file("n", "x")), 2, "no --as:")
+    expect(e.writes() == [], "no write")
+    st = standard()
+    st["projects"][0]["items"][3]["draft"]["body"] = "Body.\r\n\r\nLinks:\r\n- a"
+    e.set(st)
+    r = e.run("done", "4", "--note-file", e.file("n", "why"), "--not-needed", "dup of 5",
+              "--as", "me")
+    expect_code(r, 0)
+    expect(re.fullmatch(r"Not needed: dup of 5\r\n\r\nBody\.\r\n\r\nNote \S+ \(session me\):"
+                        r"\r\nwhy\r\n\r\nLinks:\r\n- a", body(e, "PVTI_a4")), repr(body(e, "PVTI_a4")))
+    n = len(e.writes())
+    r = e.run("done", "4", "--note-file", e.file("n", "why"), "--not-needed", "dup of 5",
+              "--as", "me")
+    expect_code(r, 0, "again:")
+    expect("already Done" in r[1] and len(e.writes()) == n, r[1])
+
+
+@test("done --note-file: a bad note is refused before anything is read")
+def _(e):
+    r = e.run("done", "3", "--note-file", e.file("n", "Owner: x"), "--as", "s-one")
+    expect_code(r, 1)
+    expect(e.calls() == [], "no gh call")
+    expect(e.it("PVTI_a3")["values"]["PVTSSF_st"] == ST["In Progress"], "not Done")
+
+
 # ============================== check ======================================================
 
 @test("check: a clean board: exit 0, no write")
@@ -1641,7 +1885,7 @@ def _(e):
     sk = open(os.path.join(PLUGIN, "skills", "gh-board", "SKILL.md"), encoding="utf-8").read()
     expect(sk.startswith("---\nname: gh-board\ndescription: "), sk[:80])
     expect(os.access(os.path.join(PLUGIN, "bin", "gh-board"), os.X_OK), "bin/gh-board runs")
-    for cmd in ("list", "show", "add", "status", "order", "owner", "done", "edit", "check"):
+    for cmd in ("list", "show", "add", "status", "order", "owner", "done", "note", "edit", "check"):
         expect(f"gh-board {cmd}" in sk, f"the skill names gh-board {cmd}")
 
 

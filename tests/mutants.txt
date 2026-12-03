@@ -129,10 +129,12 @@
 
 @ plugin/ghboard/ops.py | a body changed by its owner meanwhile is re-read
 -         it = _fresh(ctx, ref)
--         body = rules.strip_owner(it.body or "")
+-         cur = it.body or ""
+-         body = rules.strip_owner(cur)
 +         it = _fresh(ctx, ref)
 +         it.body = ctx.board.read_all()[3].body
-+         body = rules.strip_owner(it.body or "")
++         cur = it.body or ""
++         body = rules.strip_owner(cur)
 
 @ plugin/ghboard/ops.py | status: Done is refused
 -     if status == "Done":
@@ -195,7 +197,9 @@
 +         if int_value(v) is not None:
 
 @ plugin/ghboard/rules.py | refused before any gh call
+-     body = clean_text(body, "body", multiline=True)
 -     if len(body) > MAX_BODY:
++     body = clean_text(body, "body", multiline=True)
 +     if len(body) > MAX_BODY * 10:
 
 @ plugin/ghboard/rules.py | refused before any gh call
@@ -387,3 +391,113 @@
 @ plugin/hooks/hooks.json | plugin: manifest, hooks, skill and bin are wired to each other
 -         "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__.*",
 +         "matcher": "Bash|Edit|Write",
+
+# -- note and done --note-file (0.2.0)
+
+@ plugin/ghboard/rules.py | note: Owner:, Links:, a note header, empty
+-         raise ValueError("the note is empty")
++         pass
+
+@ plugin/ghboard/rules.py | note: Owner:, Links:, a note header, empty
+-         if l.startswith("Owner:"):
++         if l.startswith("Owner:") and False:
+
+@ plugin/ghboard/rules.py | note: Owner:, Links:, a note header, empty
+-         if l.startswith("Links:"):
+-             raise ValueError("a note line starts with Links: (the item has one Links: line, at "
++         if l.startswith("Links:") and False:
++             raise ValueError("a note line starts with Links: (the item has one Links: line, at "
+
+@ plugin/ghboard/rules.py | note: Owner:, Links:, a note header, empty
+-         if NOTE_HEADER.match(l):
++         if NOTE_HEADER.match(l) and False:
+
+@ plugin/ghboard/rules.py | note: the same note again
+-         if m and m.group(2) == name and lines[i + 1:i + 1 + len(nl)] == nl:
++         if m and lines[i + 1:i + 1 + len(nl)] == nl:
+
+@ plugin/ghboard/rules.py | note: the same note again
+-                 return True
++                 return False
+
+@ plugin/ghboard/rules.py | note: a CRLF body keeps every byte
+-     return "\r\n" if "\r\n" in body else "\n"
++     return "\n"
+
+@ plugin/ghboard/rules.py | note: added above the Links: line
+-         if l.startswith("Links:"):
+-             at = off
++         if l.startswith("Links:"):
++             at = None
+
+@ plugin/ghboard/rules.py | note: no Links: line: at the end; the last Links: line
+-         if l.startswith("Links:"):
+-             at = off
++         if l.startswith("Links:") and at is None:
++             at = off
+
+@ plugin/ghboard/rules.py | exact body counts CRLF as two characters
+-     check_body(body)
+-     if len(body) > MAX_BODY:
++     check_body(body)
++     if len(body) > MAX_BODY + 99:
+
+@ plugin/ghboard/ops.py | note: a CRLF body keeps every byte
+-             body = (rules.check_body_exact if exact_body else rules.check_body)(changes["body"])
++             body = rules.check_body(changes["body"])
+
+@ plugin/ghboard/ops.py | note: --as is required
+-         raise UsageError("a note needs --as NAME (your exact session name): it is signed with it")
++         ctx.as_name = "anyone"
+
+@ plugin/ghboard/ops.py | note: over 65,000 characters
+-     if len(new) > rules.MAX_BODY:
++     if len(new) > rules.MAX_BODY + 9:
+
+@ plugin/ghboard/ops.py | note: over 65,000 characters
+-         room = rules.MAX_BODY - (len(new) - len(note))
++         room = rules.MAX_BODY - (len(new) - len(note)) + 1
+
+@ plugin/ghboard/ops.py | note: a CRLF body keeps every byte
+-         owner_check(ctx, it, "note")
++         pass
+
+@ plugin/ghboard/ops.py | note: --since: refused if the body changed
+-         if since is not None and rules.sha(it.body or "") != since:
++         if since is not None and False:
+
+@ plugin/ghboard/ops.py | done --note-file: another session's item refused
+-             owner_check(ctx, it, "done")
++             pass
+
+@ plugin/ghboard/ops.py | done --note-file: another session's item refused
+-                             exact_body=note is not None)
++                             exact_body=False)
+
+@ plugin/ghboard/ops.py | done --note-file: another session's item refused
+-                 sep = rules.eol_of(cur) if note is not None else "\n"
++                 sep = "\n"
+
+@ plugin/ghboard/ops.py | done --note-file: a bad note is refused before anything is read
+-     note = _read_note(ctx, note_file) if note_file is not None else None
+-     date = _today()
+-     with BoardLock(b.name):
+-         it = _fresh(ctx, ref)
+-         cur = it.body or ""
++     date = _today()
++     with BoardLock(b.name):
++         it = _fresh(ctx, ref)
++         note = _read_note(ctx, note_file) if note_file is not None else None
++         cur = it.body or ""
+
+@ plugin/ghboard/ops.py | note: Owner:, Links:, a note header, empty
+-     note = _read_note(ctx, body_file)
+-     date = _today()
+-     with BoardLock(b.name):
+-         it = _fresh(ctx, ref)
+-         owner_check(ctx, it, "note")
++     date = _today()
++     with BoardLock(b.name):
++         it = _fresh(ctx, ref)
++         note = _read_note(ctx, body_file)
++         owner_check(ctx, it, "note")
