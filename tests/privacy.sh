@@ -137,13 +137,14 @@ git reset -q --hard HEAD~1    # a clean commit: only the names below can be refu
 git push -q origin HEAD:refs/heads/zorblax-fix 2>/dev/null && bad "pre-push: a local name in a branch name pushed" || ok "pre-push: a local name in a branch name refused"
 git tag zorblax-v1; git push -q origin zorblax-v1 2>/dev/null && bad "pre-push: a local name in a tag name pushed" || ok "pre-push: a local name in a tag name refused"
 git tag -d zorblax-v1 >/dev/null
-# A release tag vN.N.N only on a commit whose VERSION says N.N.N; other tag names are not
+# A release tag vN.N.N only on a commit whose plugin.json version is N.N.N; other tag names are not
 # held to it.
-printf '1.2.3\n' > VERSION; git add VERSION; git commit -qm "version 1.2.3"
-git tag v1.2.4; git push -q origin refs/tags/v1.2.4 2>/dev/null && bad "pre-push: a release tag VERSION does not match pushed" || ok "pre-push: a release tag VERSION does not match refused"
-git tag -a v9.0.0 -m clean; git push -q origin refs/tags/v9.0.0 2>/dev/null && bad "pre-push: an annotated release tag VERSION does not match pushed" || ok "pre-push: an annotated release tag VERSION does not match refused"
-git tag -a v1.2.3 -m clean; git push -q origin refs/tags/v1.2.3 2>/dev/null && ok "pre-push: a release tag VERSION matches pushed" || bad "pre-push: a release tag VERSION matches refused"
-git tag v2.0; git push -q origin refs/tags/v2.0 2>/dev/null && ok "pre-push: a tag not named vN.N.N not held to VERSION" || bad "pre-push: a tag not named vN.N.N held to VERSION"
+mkdir -p plugin/.claude-plugin; printf '{"name": "x", "version": "1.2.3"}\n' > plugin/.claude-plugin/plugin.json
+git add plugin; git commit -qm "version 1.2.3"
+git tag v1.2.4; git push -q origin refs/tags/v1.2.4 2>/dev/null && bad "pre-push: a release tag version does not match pushed" || ok "pre-push: a release tag version does not match refused"
+git tag -a v9.0.0 -m clean; git push -q origin refs/tags/v9.0.0 2>/dev/null && bad "pre-push: an annotated release tag version does not match pushed" || ok "pre-push: an annotated release tag version does not match refused"
+git tag -a v1.2.3 -m clean; git push -q origin refs/tags/v1.2.3 2>/dev/null && ok "pre-push: a release tag version matches pushed" || bad "pre-push: a release tag version matches refused"
+git tag v2.0; git push -q origin refs/tags/v2.0 2>/dev/null && ok "pre-push: a tag not named vN.N.N not held to the version" || bad "pre-push: a tag not named vN.N.N held to the version"
 git tag -d v1.2.4 v9.0.0 >/dev/null
 # A branch without the hook files (like an old commit): the installed copies still run.
 git checkout -q --orphan bare; git rm -rqf .; printf '%s\n' "${H}me/alice" > x.txt; git add x.txt
@@ -300,8 +301,8 @@ tools/privacy-check.sh %%% if [ "${HERE##*/}" = tools ]; then REPO= %%% if true;
 .githooks/pre-push %%% 2>/dev/null)" != "$t" ]; then %%% 2>/dev/null)" = "never" ]; then
 .githooks/pre-push %%% t=${rref#refs/tags/v} %%% t=$rref
 .githooks/pre-push %%% [[ $t =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] %%% [[ $t =~ . ]]
-.githooks/pre-push %%% whose VERSION is not $t" >&2; rc=1 %%% whose VERSION is not $t" >&2
-.githooks/pre-push %%% git show "$o:VERSION" %%% git show "$o:asc/VERSION"
+.githooks/pre-push %%% whose plugin version is not $t" >&2; rc=1 %%% whose plugin version is not $t" >&2
+.githooks/pre-push %%% git show "$o:plugin/.claude-plugin/plugin.json" %%% git show "$o:VERSION"
 MUTANTS
 fi
 

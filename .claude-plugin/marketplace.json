@@ -1,0 +1,14 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "gh-board",
+  "description": "Local marketplace for gh-board, installed per folder by install.sh.",
+  "owner": { "name": "AnapatAut" },
+  "plugins": [
+    {
+      "name": "gh-board",
+      "description": "Safe steps for planning boards made of draft items in a private GitHub Project (v2): the gh-board command, its skill, and a guard against raw Project writes.",
+      "source": "./plugin",
+      "category": "productivity"
+    }
+  ]
+}

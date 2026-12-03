@@ -10,7 +10,7 @@ from .board import Board
 from .errors import BoardError, UsageError
 from .init import cmd_init
 
-VERSION_FILE = "VERSION"
+PLUGIN_JSON = (".claude-plugin", "plugin.json")   # the version lives there, once
 
 
 class _Parser(argparse.ArgumentParser):
@@ -97,8 +97,10 @@ def parser():
 def run(argv):
     a = parser().parse_args(argv)
     if a.version:
+        import json
         from pathlib import Path
-        print((Path(__file__).resolve().parent.parent / VERSION_FILE).read_text().strip())
+        print(json.loads((Path(__file__).resolve().parent.parent.joinpath(*PLUGIN_JSON))
+                         .read_text())["version"])
         return 0
     if a.cmd is None:
         raise UsageError("give a command: init, list, show, add, status, order, owner, done, edit, check")

@@ -28,7 +28,8 @@ import time
 import traceback
 
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-GHB = os.path.join(REPO, "bin", "gh-board")
+PLUGIN = os.path.join(REPO, "plugin")
+GHB = os.path.join(PLUGIN, "bin", "gh-board")
 FAKE = os.path.join(REPO, "tests", "fake-gh")
 ONLY = re.compile(os.environ.get("GHB_ONLY", ".*"))
 STOP = os.environ.get("GHB_STOP_AT_FAIL") == "1"
@@ -1251,7 +1252,7 @@ def _(e):
             "        gh.build_write([(m, {})])\n"
             "    except ValueError:\n"
             "        bad += 1\n"
-            "print(bad, sorted(gh.ALLOWED))\n") % REPO
+            "print(bad, sorted(gh.ALLOWED))\n") % PLUGIN
     p = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
     expect(p.stdout.startswith("5 "), p.stdout + p.stderr)
     expect(p.stdout.strip().endswith("['addProjectV2DraftIssue', 'clearProjectV2ItemFieldValue', "
@@ -1279,7 +1280,7 @@ def _unit(code):
             "        ops.guarded_write(ctx, it, changes, 'unit', **kw)\n"
             "    except BoardError as e:\n"
             "        return 'refused: ' + e.message\n"
-            "    return 'written'\n") % (REPO, json.dumps(CFG))
+            "    return 'written'\n") % (PLUGIN, json.dumps(CFG))
     p = subprocess.run([sys.executable, "-I", "-c", head + code], capture_output=True, text=True,
                        env={"PATH": "/nonexistent", "HOME": "/nonexistent"})
     return p.stdout.strip().splitlines()[-1] if p.stdout.strip() else "no output: " + p.stderr[-500:]
@@ -1304,7 +1305,7 @@ def _(e):
 @test("safeguard: no source file names a delete or archive mutation outside the allowed list")
 def _(e):
     hits = []
-    for root in ("ghboard", "bin"):
+    for root in ("plugin",):
         for dirpath, _, files in os.walk(os.path.join(REPO, root)):
             for fn in files:
                 if fn.endswith(".pyc"):
@@ -1463,6 +1464,17 @@ def _(e):
     r = e.run("--version")
     expect_code(r, 0)
     expect(re.fullmatch(r"\d+\.\d+\.\d+\n", r[1]), r[1])
+    pj = json.load(open(os.path.join(PLUGIN, ".claude-plugin", "plugin.json")))
+    expect(r[1].strip() == pj["version"], f"--version {r[1].strip()} is plugin.json's {pj['version']}")
+
+
+@test("cli: bin/gh-board (the repo's link) runs the plugin's CLI")
+def _(e):
+    link = os.path.join(REPO, "bin", "gh-board")
+    expect(os.path.islink(link), "bin/gh-board is a link")
+    expect(os.path.realpath(link) == os.path.realpath(GHB), os.path.realpath(link))
+    p = subprocess.run([link, "--version"], capture_output=True, text=True)
+    expect(p.returncode == 0 and re.fullmatch(r"\d+\.\d+\.\d+\n", p.stdout), p.stdout + p.stderr)
 
 
 @test("cli: a reader that closes the pipe early (| head -1): exit 141, no traceback")
@@ -1483,6 +1495,154 @@ def _(e):
     e.extra_env["PYTHONPATH"] = e.work
     r = e.run("list")
     expect_code(r, 0)
+
+
+# ============================== plugin: guard hook, skill, manifest ========================
+
+GUARD = os.path.join(PLUGIN, "scripts", "guard.py")
+
+
+def _guard(event, home, project, raw=None):
+    """The guard's answer: None (passes) or the refusal reason."""
+    env = {"PATH": "/usr/bin:/bin", "HOME": home, "CLAUDE_PROJECT_DIR": project}
+    data = raw if raw is not None else json.dumps(event)
+    p = subprocess.run([sys.executable, "-I", GUARD], input=data, capture_output=True,
+                       text=True, env=env, timeout=30)
+    if p.returncode != 0:
+        return f"EXIT {p.returncode}: {p.stderr[-300:]}"
+    if not p.stdout.strip():
+        return None
+    o = json.loads(p.stdout)["hookSpecificOutput"]
+    assert o["hookEventName"] == "PreToolUse" and o["permissionDecision"] == "deny", o
+    return o["permissionDecisionReason"]
+
+
+def _bash(e, cmd):
+    return _guard({"tool_name": "Bash", "tool_input": {"command": cmd}}, e.home, e.dir)
+
+
+@test("guard: gh project writes are refused in every form; its four reads pass")
+def _(e):
+    for cmd in ("gh project item-delete 3 --owner o --id x",
+                "gh project item-archive 3 --owner o --id x",
+                "gh project item-edit --id x --field-id f --text t",
+                "gh project item-create 3 --owner o --title t",
+                "gh project field-delete --id f", "gh project delete 3 --owner o",
+                "gh project edit 3 --owner o --visibility PUBLIC", "gh project",
+                "/usr/bin/gh project item-delete 3", "env GH_TOKEN=x gh project item-delete 3",
+                "timeout 5 gh project item-delete 3", "FOO=1 gh project item-add 3",
+                "sudo -E gh project close 3", "ls && gh project item-delete 3",
+                "true; gh project copy 3", "x=$(gh project item-delete 3)",
+                "bash -c 'gh project item-delete 3'", "sh -c \"gh project link 3\"",
+                "eval gh project unlink 3", "gh project --owner o item-delete 3",
+                "gh project -- item-delete 3", "xargs gh project item-delete < ids"):
+        r = _bash(e, cmd)
+        expect(r and "refused" in r, f"{cmd!r}: {r}")
+    for cmd in ("gh project list --owner o", "gh project view 3 --owner o",
+                "gh project item-list 3 --owner o --format json",
+                "gh project field-list 3 --owner o", "gh project --owner o view 3",
+                "gh-board list", "gh pr list", "git log", "ls",
+                "git commit -m 'note: gh project item-create is refused'"):
+        r = _bash(e, cmd)
+        expect(r is None, f"{cmd!r} should pass: {r}")
+
+
+@test("guard: gh api graphql, gh api on projectsV2 and GraphQL URLs are refused; other gh api passes")
+def _(e):
+    for cmd in ("gh api graphql -f query='mutation{x}'", "gh api graphql --input -",
+                "/usr/local/bin/gh api  graphql -F q=@f", "gh api -X POST graphql",
+                "gh api users/o/projectsV2/3/items", "gh api /orgs/o/projectsv2/1",
+                "curl -s -H 'Authorization: bearer x' https://api.github.com/graphql -d @q",
+                "wget https://api.github.com/graphql", "bash -c 'gh api graphql -f query=x'"):
+        r = _bash(e, cmd)
+        expect(r and "refused" in r, f"{cmd!r}: {r}")
+    for cmd in ("gh api repos/o/r", "gh api user", "gh api repos/o/r/pulls --paginate"):
+        expect(_bash(e, cmd) is None, cmd)
+
+
+@test("guard: commands naming gh-board's configs or install: only reading ones pass")
+def _(e):
+    for cmd in ("rm ~/.config/gh-board/t.json", "chmod 644 ~/.config/gh-board/t.json",
+                "echo x > ~/.config/gh-board/t.json", "cat a >> .claude/gh-board/manifest.json",
+                "chmod -R u+w .claude/gh-board/dist", "mv .claude/gh-board /tmp/x",
+                "sed -i s/a/b/ " + os.path.join(e.home, ".config", "gh-board", "t.json"),
+                "python3 -c 'open(\".config/gh-board/t.json\",\"w\")'",
+                "ls .claude/gh-board && rm -rf .claude/gh-board"):
+        r = _bash(e, cmd)
+        expect(r and "refused" in r, f"{cmd!r}: {r}")
+    for cmd in ("cat ~/.config/gh-board/t.json", "ls -la .claude/gh-board/dist",
+                "ls ~/.config/gh-board | wc -l", "stat ~/.config/gh-board/t.json",
+                "jq . ~/.config/gh-board/t.json"):
+        expect(_bash(e, cmd) is None, cmd)
+
+
+@test("guard: Edit, Write, MultiEdit, NotebookEdit into the configs or the install are refused")
+def _(e):
+    cfg = os.path.join(e.home, ".config", "gh-board")
+    inst = os.path.join(e.dir, ".claude", "gh-board")
+    os.makedirs(cfg, exist_ok=True)
+    os.makedirs(inst, exist_ok=True)
+    side = os.path.join(e.dir, "sneaky")
+    os.symlink(cfg, side)
+    for tool, key, path in (("Edit", "file_path", os.path.join(cfg, "t.json")),
+                            ("Write", "file_path", os.path.join(cfg, "new.json")),
+                            ("MultiEdit", "file_path", os.path.join(inst, "manifest.json")),
+                            ("NotebookEdit", "notebook_path", os.path.join(inst, "x.ipynb")),
+                            ("Write", "file_path", ".claude/gh-board/dist/0.1.0/bin/gh-board"),
+                            ("Edit", "file_path", os.path.join(side, "t.json")),
+                            ("Write", "file_path", cfg)):
+        r = _guard({"tool_name": tool, "tool_input": {key: path}}, e.home, e.dir)
+        expect(r and "gh-board's" in r, f"{tool} {path}: {r}")
+    for tool, path in (("Edit", os.path.join(e.dir, "README.md")),
+                       ("Write", os.path.join(e.home, ".config", "gh-boardx", "a")),
+                       ("Write", os.path.join(e.dir, ".claude", "settings.json"))):
+        expect(_guard({"tool_name": tool, "tool_input": {"file_path": path}}, e.home, e.dir)
+               is None, f"{tool} {path}")
+
+
+@test("guard: an MCP tool that changes a Project is refused; other MCP tools pass")
+def _(e):
+    for t in ("mcp__github__update_project_item", "mcp__gh__add_project_v2_item",
+              "mcp__x__projects_delete", "mcp__github__archive_project_item"):
+        expect(_guard({"tool_name": t, "tool_input": {}}, e.home, e.dir), t)
+    for t in ("mcp__github__list_issues", "mcp__github__get_project", "mcp__x__search"):
+        expect(_guard({"tool_name": t, "tool_input": {}}, e.home, e.dir) is None, t)
+
+
+@test("guard: broken input: a call that mentions gh is refused, others pass; exit 0 always")
+def _(e):
+    r = _guard(None, e.home, e.dir, raw='{"tool_name": "Bash", "tool_input": {"command": "gh pro')
+    expect(r and "internal error" in r, f"{r}")
+    expect(_guard(None, e.home, e.dir, raw="[1, 2]  gh") is not None, "bad JSON mentioning gh")
+    expect(_guard(None, e.home, e.dir, raw='["gh project item-delete 3"]') is not None,
+           "a JSON list (not an object) mentioning gh")
+    expect(_guard(None, e.home, e.dir, raw="not json") is None, "garbage without gh passes")
+    expect(_guard({"tool_name": "Bash", "tool_input": {"command": 7}}, e.home, e.dir) is None,
+           "a non-string command passes (no gh in it)")
+    expect(_guard({"tool_name": "Read", "tool_input": {"file_path": "x"}}, e.home, e.dir) is None,
+           "Read passes")
+
+
+@test("plugin: manifest, hooks, skill and bin are wired to each other")
+def _(e):
+    pj = json.load(open(os.path.join(PLUGIN, ".claude-plugin", "plugin.json")))
+    expect(pj["name"] == "gh-board" and re.fullmatch(r"\d+\.\d+\.\d+", pj["version"]), pj)
+    hooks = json.load(open(os.path.join(PLUGIN, "hooks", "hooks.json")))["hooks"]
+    pre = hooks["PreToolUse"][0]
+    for t in ("Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "mcp__x"):
+        expect(re.fullmatch(pre["matcher"], t), f"matcher covers {t}")
+    expect(pre["hooks"][0]["command"] == 'python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/guard.py"',
+           pre["hooks"][0]["command"])
+    ss = hooks["SessionStart"][0]["hooks"][0]["command"]
+    expect(ss.endswith("guard.py\" --session-start"), ss)
+    p = subprocess.run([sys.executable, "-I", GUARD, "--session-start"], capture_output=True,
+                       text=True)
+    expect(p.returncode == 0 and "gh-board" in p.stdout and "refuses" in p.stdout, p.stdout)
+    sk = open(os.path.join(PLUGIN, "skills", "gh-board", "SKILL.md"), encoding="utf-8").read()
+    expect(sk.startswith("---\nname: gh-board\ndescription: "), sk[:80])
+    expect(os.access(os.path.join(PLUGIN, "bin", "gh-board"), os.X_OK), "bin/gh-board runs")
+    for cmd in ("list", "show", "add", "status", "order", "owner", "done", "edit", "check"):
+        expect(f"gh-board {cmd}" in sk, f"the skill names gh-board {cmd}")
 
 
 # ============================== runner =====================================================

@@ -26,11 +26,11 @@ while read -r lref lsha rref _; do
 		o=$(git cat-file tag "$o" | sed -n '1s/^object //p')
 	done
 	[ "$(git cat-file -t "$o")" = commit ] || { echo "privacy: refused: $o is a $(git cat-file -t "$o"), not a commit" >&2; rc=1; continue; }
-	# A release tag vN.N.N only on a commit whose VERSION says N.N.N (what gh-board --version
-	# reads): a tag and the code it names never disagree.
+	# A release tag vN.N.N only on a commit whose plugin/.claude-plugin/plugin.json has version
+	# N.N.N (what gh-board --version and the installer read): a tag and its code never disagree.
 	t=${rref#refs/tags/v}
-	if [ "$t" != "$rref" ] && [[ $t =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ "$(git show "$o:VERSION" 2>/dev/null)" != "$t" ]; then
-		echo "release: refused: tag v$t on a commit whose VERSION is not $t" >&2; rc=1
+	if [ "$t" != "$rref" ] && [[ $t =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && [ "$(git show "$o:plugin/.claude-plugin/plugin.json" 2>/dev/null | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["version"])' 2>/dev/null)" != "$t" ]; then
+		echo "release: refused: tag v$t on a commit whose plugin version is not $t" >&2; rc=1
 	fi
 	"$check" --range --have "$have" "$lsha" || rc=1
 done

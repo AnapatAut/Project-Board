@@ -1,0 +1,15 @@
+{
+  "name": "gh-board",
+  "version": "0.1.0",
+  "description": "Safe steps for planning boards made of draft items in a private GitHub Project (v2): unique IDs, owner checks, writes read back.",
+  "author": {
+    "name": "AnapatAut"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/AnapatAut/Project-Board",
+  "network": {
+    "hosts": [
+      "api.github.com"
+    ]
+  }
+}

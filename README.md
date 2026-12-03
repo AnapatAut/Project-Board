@@ -53,6 +53,37 @@ Python 3 (standard library only), calling `gh api graphql` (gh does the login). 
 10. **Text from GitHub is shown safely**: `list` and `show` print control, bidi and separator
     characters as `\xNN`/`\uNNNN`, so an escape sequence in a title cannot drive the terminal.
 
+## Install (per folder)
+
+gh-board is a Claude Code plugin (the `gh-board` command, its skill, and a guard that refuses raw
+Project writes). It is installed per project folder, never for every folder at once. Needs
+`git`, `claude` and Python 3.8+ on the PATH.
+
+1. **Dry run** (the default): `./install.sh /path/to/project` prints every step and changes
+   nothing.
+2. **Install**: `./install.sh --apply /path/to/project`. Inside git, the path must be the top
+   of the main checkout.
+3. **Restart** Claude Code sessions in that folder: a running session does not load it.
+4. **Board config**: separate, made by `gh-board init` (see below). `--status` names the config
+   bound to the folder's git origin.
+
+What it writes: a read-only snapshot of this version at `.claude/gh-board/dist/<version>/`,
+registered with Claude Code as that folder's own marketplace (local scope); a manifest
+`.claude/gh-board/manifest.json`; gh-board's entries in `.claude/settings.local.json`; and
+lines in the repo's local `.git/info/exclude` (never committed). Nothing else of the project.
+
+| command | what it does |
+|---|---|
+| `./install.sh --status DIR` | the install's state and the board bound to it; never writes (exit 0 healthy, 4 problems) |
+| `./install.sh --upgrade [--apply] DIR` | move the folder to this source's version (the previous snapshot stays for running sessions) |
+| `./install.sh --repair [--apply] DIR` | restore a damaged, moved or copied install, from a source at the same version |
+| `./uninstall.sh [--apply] DIR` | remove what the installer added; files the project put in `.claude/gh-board/` stay |
+
+A run that fails or is interrupted stops part-way (exit 3) and says so: rerun the same command to
+finish it, or uninstall. A version's code never changes: after any change under `plugin/`, raise
+`"version"` in `plugin/.claude-plugin/plugin.json` (the only version), then `--upgrade` each
+folder. An upgrade with changed code under the same version is refused.
+
 ## Setting up a Project
 
 Do this once per board, on the web, **before** `gh-board init`: the config records the Project's
@@ -152,11 +183,19 @@ error · 3 safeguard stop · 4 a write whose outcome is unknown: run `gh-board c
 ## Tests
 
 ```
-tests/gate.sh        everything below; exit 0 only if all pass
+tests/gate.sh        everything below but the installer mutants; exit 0 only if all pass
 tests/run.py         the tests, against tests/fake-gh (never GitHub); GHB_ONLY=REGEX for some
 tests/mutate.py      each mutant in tests/mutants.txt weakens a safeguard; its test must fail
 tests/privacy.sh     the privacy checker's own tests
+tests/installer-e2e.sh        install.sh/uninstall.sh against the real claude CLI, in a sandbox
+tests/installer-killsweep.sh  each install, upgrade and uninstall step killed (kill -9), then recovered
+tests/installer-mutants.py    each mutant removes an installer safeguard; its e2e check must fail
 ```
+
+The installer tests use a throwaway `CLAUDE_CONFIG_DIR` and `HOME`, hermetic git and no login: they
+never touch the real `~/.claude` or `~/.config/gh-board`. `tests/installer-mutants.py` takes
+about two hours (`-j 6` on 8 cores), so it is not in the gate: it must pass before a release
+(`--changed` runs only the mutants on lines changed since the last tag).
 
 The fake gh answers from a JSON board state (`state.json` next to the folder of its `gh` link)
 and records anything gh-board must never do (another mutation, gh called another way, GH_DEBUG

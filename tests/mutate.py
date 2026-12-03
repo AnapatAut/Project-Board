@@ -61,7 +61,7 @@ def copy():
     for f in files():
         dst = os.path.join(d, f)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
-        shutil.copy2(os.path.join(REPO, f), dst)
+        shutil.copy2(os.path.join(REPO, f), dst, follow_symlinks=False)
     return d
 
 
@@ -86,7 +86,7 @@ def one(m):
             return "BROKEN", f"text found {text.count(old) if old else 0} times"
         with open(path, "w", encoding="utf-8") as f:
             f.write(text.replace(old, new))
-        if path.endswith(".py") or "/ghboard/" in path:
+        if path.endswith(".py") or "/ghboard/" in path or "/bin/" in path:
             try:
                 py_compile.compile(path, doraise=True)
             except py_compile.PyCompileError as e:
