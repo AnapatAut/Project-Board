@@ -298,13 +298,13 @@ def _(e):
     expect(e.writes() == [] and e.calls() == [], "no gh call")
 
 
-@test("scope: --aut-override lets another repo's folder use the board, and logs it")
+@test("scope: --override lets another repo's folder use the board, and logs it")
 def _(e):
     subprocess.run(["git", "-C", e.work, "remote", "set-url", "origin",
                     "git@github.com:tester/other.git"], check=True)
-    r = e.run("done", "4", "--board", "t", "--aut-override")
+    r = e.run("done", "4", "--board", "t", "--override")
     expect_code(r, 0)
-    expect("--aut-override used" in r[2], "warns")
+    expect("--override used" in r[2], "warns")
     expect(any(l["event"] == "override" and "repo scope" in l["what"] for l in e.log()), "logged")
 
 
@@ -883,11 +883,11 @@ def _(e):
     expect(e.it("PVTI_a3")["values"]["PVTSSF_st"] == "o_prog", "unchanged")
 
 
-@test("done: --aut-override passes the owner check, warns, and logs it")
+@test("done: --override passes the owner check, warns, and logs it")
 def _(e):
-    r = e.run("done", "3", "--aut-override")
+    r = e.run("done", "3", "--override")
     expect_code(r, 0)
-    expect("--aut-override used" in r[2], "warns")
+    expect("--override used" in r[2], "warns")
     expect(any(l["event"] == "override" and "owner check" in l["what"] for l in e.log()), "logged")
 
 
@@ -1040,13 +1040,13 @@ def _(e):
     expect(body(e, "PVTI_a3") == "Work." + LINKS, body(e, "PVTI_a3"))
 
 
-@test("owner: a malformed Owner line blocks writes (Aut clears it with --aut-override)")
+@test("owner: a malformed Owner line blocks writes (a person clears it with --override)")
 def _(e):
     st = standard()
     st["projects"][0]["items"][2]["draft"]["body"] = "Owner: someone, sometime\n\nWork."
     e.set(st)
     expect_code(e.run("done", "3", "--as", "someone"), 1, "done:")
-    expect_code(e.run("owner", "3", "--clear", "--aut-override"), 0, "Aut clears:")
+    expect_code(e.run("owner", "3", "--clear", "--override"), 0, "a person clears:")
     expect(body(e, "PVTI_a3") == "Work.", body(e, "PVTI_a3"))
 
 

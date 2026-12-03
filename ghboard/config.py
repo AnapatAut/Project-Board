@@ -2,7 +2,7 @@
 
 A config binds a board to one repo ("repo": "Owner/Name"). A command works on the board bound
 to the git repo of the current folder (its "origin" remote); naming another board is refused
-unless --aut-override is given (and logged).
+unless --override is given (and logged).
 
   {"owner": "Login", "number": 3, "title": "Project title", "repo": "Login/Repo",
    "project": "PVT_…",
@@ -169,7 +169,7 @@ def folder_repo(cwd=None):
 def pick(board, override, cwd=None):
     """(board name, config, note): the board for this folder, by its repo.
 
-    board: the --board value or None. override: --aut-override. note: a line for the audit log
+    board: the --board value or None. override: --override. note: a line for the audit log
     when the override let a mismatch through, else None.
     """
     repo = folder_repo(cwd)

@@ -34,8 +34,9 @@ def parser():
                         help="the board (default: the one bound to this folder's repo)")
     common.add_argument("--as", dest="as_name", metavar="NAME",
                         help="this session's name, for the Owner check")
-    common.add_argument("--aut-override", action="store_true",
-                        help="Aut only: pass the owner check and the repo scope (logged)")
+    common.add_argument("--override", action="store_true",
+                        help="a person only, never a session: pass the owner check and the repo "
+                             "scope (logged)")
 
     p = _Parser(prog="gh-board", description="Safe steps for planning boards (GitHub Projects).")
     p.add_argument("--version", action="store_true", help="print the version")
@@ -103,8 +104,8 @@ def run(argv):
         raise UsageError("give a command: init, list, show, add, status, order, owner, done, edit, check")
     if a.cmd == "init":
         return cmd_init(a.board, a.number, a.repo, a.print_only)
-    name, cfg, scope_note = config.pick(a.board, a.aut_override)
-    ctx = ops.Ctx(Board(name, cfg), a.as_name, a.aut_override)
+    name, cfg, scope_note = config.pick(a.board, a.override)
+    ctx = ops.Ctx(Board(name, cfg), a.as_name, a.override)
     if scope_note:
         ctx.used_override(scope_note)
     if a.cmd == "list":

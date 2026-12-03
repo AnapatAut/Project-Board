@@ -44,7 +44,7 @@ class Ctx:
         audit(self.board.name, event, session=self.as_name, **f)
 
     def used_override(self, what):
-        warn(f"--aut-override used: {what} (logged)")
+        warn(f"--override used: {what} (logged)")
         self.audit("override", what=what)
 
 
@@ -452,7 +452,7 @@ def cmd_owner(ctx, ref, set_name, clear, hand_to, machine, note):
             if state != "none" and not ctx.override:
                 raise Refused(f"{label(it)} already has an owner "
                               f"({'session ' + name if name else 'malformed line'}): "
-                              "its owner hands it over (--hand-to), or Aut clears it")
+                              "its owner hands it over (--hand-to), or a person clears it (--override)")
             if ctx.as_name is None:
                 ctx.as_name = set_name
             elif ctx.as_name != set_name:

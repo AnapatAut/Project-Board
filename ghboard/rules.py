@@ -205,7 +205,7 @@ def plan_check(items, status_names):
         if ostate == "bad":
             problems.append(f"{lb}: malformed Owner line: {first_line(it.body)[:120]!r}")
         elif ostate == "ok" and status == "Done":
-            problems.append(f"{lb}: Done but has an Owner line (session {oname}): its owner or Aut clears it")
+            problems.append(f"{lb}: Done but has an Owner line (session {oname}): its owner or a person (--override) clears it")
         elif ostate == "ok" and status == "Todo":
             problems.append(f"{lb}: Todo but has an Owner line (session {oname})")
         elif ostate == "none" and status == "In Progress":

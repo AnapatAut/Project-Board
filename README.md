@@ -18,7 +18,7 @@ Python 3 (standard library only), calling `gh api graphql` (gh does the login). 
 - **Owner**: an In Progress item's body starts with
   `Owner: session NAME (MACHINE, NOTE). Others read only.` Only that session writes the item
   (it says who it is with `--as NAME`); it removes the line when it sets Done or stops, or hands
-  the item over. A stale Owner line is cleared by Aut (`--aut-override`, logged). Only line 1
+  the item over. A stale Owner line is cleared by a person (`--override`, logged). Only line 1
   may start with `Owner:`: a body with such a line further down is never written (stripping
   line 1 would make it the owner). A CRLF line end (web page) is fine.
 - A body is at most 65,000 characters (link a file for longer text); no control or bidi
@@ -34,9 +34,9 @@ Python 3 (standard library only), calling `gh api graphql` (gh does the login). 
    a draft item and is not archived. An item id is global, so a wrong one could reach another
    Project: it is refused (exit 3).
 3. **Owner check**: a write to an item whose Owner line names another session is refused,
-   unless `--as` is that session, or `--aut-override` (logged).
+   unless `--as` is that session, or `--override` (logged).
 4. **Repo scope**: a board is bound to one repo; gh-board works on the board of the git repo of
-   the current folder. Another board is refused unless `--aut-override` (logged).
+   the current folder. Another board is refused unless `--override` (logged).
 5. **Only four mutations exist in the code**: add a draft, set a field, clear a field, update a
    draft's body. Delete, archive and convert cannot be sent.
 6. **Writes are sent once, never retried**, and read back: the result says exactly what landed.
@@ -74,7 +74,7 @@ the folder's origin is not the repo.
 ## Commands
 
 ITEM is `N`, `"item N"` or a `PVTI_…` id. Common options: `--board NAME` (default: the board
-of this folder's repo), `--as NAME` (this session), `--aut-override`.
+of this folder's repo), `--as NAME` (this session), `--override` (a person only, never a session).
 
 | command | what it does |
 |---|---|
@@ -130,3 +130,7 @@ logged out (empty GH_CONFIG_DIR), so a test cannot reach a real board.
 `tools/privacy-check.sh` with `tools/privacy-rules` and the local list `.git/privacy-local`
 (never committed) refuses commits and pushes that name a machine, a user, a session, an email
 or a real Project/item id. Install the hooks once per clone: `tools/install-hooks.sh`.
+
+## License
+
+MIT: see `LICENSE`.
