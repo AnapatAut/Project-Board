@@ -53,6 +53,45 @@ Python 3 (standard library only), calling `gh api graphql` (gh does the login). 
 10. **Text from GitHub is shown safely**: `list` and `show` print control, bidi and separator
     characters as `\xNN`/`\uNNNN`, so an escape sequence in a title cannot drive the terminal.
 
+## Setting up a Project
+
+Do this once per board, on the web, **before** `gh-board init`: the config records the Project's
+title, so a rename after `init` stops every command (fix the `"title"` in the config if you
+rename it).
+
+1. **Create** a Project (your profile: Projects, New project, Table). Keep it **private** (the
+   default); gh-board stops on a public one.
+2. **Name it** (the title at the top), e.g. after its repo.
+3. **Fields** (Project menu `⋯`, Settings, Custom fields, New field):
+   - `Status`: already there, single select with exactly `Todo`, `In Progress`, `Done`
+     (rename or remove any other option);
+   - `ID`: type **Number**;
+   - `Order`: type **Number**.
+   The names are exact (case too); `init` refuses a Project without exactly these three.
+4. **Workflows** (Project menu `⋯`, Workflows): turn **off** `Item added to project`. It sets
+   Status Todo on each new item and can race `add --status "In Progress"`. The others act only on
+   issues and pull requests.
+5. **Link the repo** (Settings, Manage access, or the repo's Projects tab, Link a project). Not
+   needed by gh-board (it binds the board to the repo in the config); it only shows the board in
+   the repo.
+6. **The view**, so each item's ID and Order show (the default view hides custom fields):
+   - columns, left to right: **Title**, **ID**, **Order**, **Status** (`+` at the right end of
+     the column headers adds a field; drag a header to move it). The number GitHub shows left of
+     each row is only its place in the view, not its ID: Title first keeps the two apart. Hide
+     the ones drafts do not use (Assignees, Linked pull requests, Sub-issues progress): a
+     header's menu, Hide field;
+   - **Group by Status** and **sort by Order** (the view menu, the arrow on the view's tab): each
+     group lists the next item first; Done items have no Order and come last in their group;
+   - **Save** (next to the view's tab): until then the change is yours only, and lost.
+7. **Init**, from the repo's folder (it only reads GitHub; it writes the config after a `y`):
+   ```
+   gh-board init BOARD --number N
+   gh-board check --dry-run
+   ```
+   On a Project that already has items, `check --dry-run` shows what breaks the rules (a missing
+   or repeated ID, an Owner line that is not in the exact form, an Issue instead of a draft)
+   before any session writes.
+
 ## Config (local only, never in a repo)
 
 `~/.config/gh-board/<board>.json`, mode 600:
