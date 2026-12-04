@@ -66,7 +66,8 @@ Project writes). It is installed per project folder, never for every folder at o
    nothing.
 2. **Install**: `./install.sh --apply /path/to/project`. Inside git, the path must be the top
    of the main checkout.
-3. **Restart** Claude Code sessions in that folder: a running session does not load it.
+3. **Load it**: run `/reload-plugins` in open Claude Code sessions in that folder (or start a new
+   session). The same after `--upgrade`.
 4. **Board config**: separate, made by `gh-board init` (see below). `--status` names the config
    bound to the folder's git origin.
 
@@ -83,6 +84,12 @@ into them, is refused. In a command that names them, so is a redirect whose targ
 cannot tell (a variable, a glob, a relative path after `cd`); `2>&1` and `/dev/null` pass.
 Heredoc text is checked by what reads it: a shell runs it (checked as commands), `cat` or `tee`
 takes it as text. It stops accidents, not a session set on going around it.
+
+If the guard itself fails (it exits with an error, times out, or finds no `python3`), Claude Code
+blocks the call (`"onFailure": "block"` in its hook): Bash, Edit, Write and MCP calls in that
+session stop until the cause is fixed. A removed snapshot (after an uninstall, or a second upgrade
+under a session still on the old one) blocks the same way. Then run `/reload-plugins` or start a
+new session.
 
 | command | what it does |
 |---|---|

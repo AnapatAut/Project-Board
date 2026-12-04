@@ -121,6 +121,7 @@ check "git exclude has gh-board block" grep -q "added by gh-board" "$P1/.git/inf
 check "git status clean (all ignored)" test -z "$(git -C "$P1" status --porcelain)"
 check "dry run listed every step the install did" same_steps "$T/dry.log" "$T/i1.log"
 check "preflight smoke check ran" grep -q "ok: smoke check: the guard refuses .gh project item-delete 3. and lets .gh project list --owner o. through; gh-board --version prints $BASE" "$T/i1.log"
+check "install: says to run /reload-plugins (or start a new session)" grep -q "^installed gh-board $BASE in .*\. Run /reload-plugins in open Claude Code sessions in this directory (or start a new session) to load it\.$" "$T/i1.log"
 check "post-check ran" grep -q "post-check: gh-board@gh-board-[0-9a-f]* .* enabled for this directory, loaded from its own snapshot; snapshot matches the source and passes the smoke check" "$T/i1.log"
 P1ID="$(mf "$P1" pluginId)"
 D1="$P1/.claude/gh-board/dist/$BASE"
@@ -285,6 +286,7 @@ chmod u+w "$SRC/plugin/scripts/guard.py"; echo "# e2e-marker" >> "$SRC/plugin/sc
 check "before upgrade: loaded copy unchanged" lacks "$ip/scripts/guard.py" "e2e-marker"
 inst --upgrade --apply "$P6" > "$T/up6.log" || { cat "$T/up6.log"; bad "p6 upgrade exit"; }
 ip2="$(loaded "$P6")"
+check "after upgrade: says to run /reload-plugins" grep -q "^upgraded gh-board in .* to 9\.9\.9\. Run /reload-plugins in open Claude Code sessions in this directory (or start a new session) to load it\.$" "$T/up6.log"
 check "after upgrade: loads the 9.9.9 snapshot" test "$ip2" = "$P6/.claude/gh-board/dist/9.9.9/plugin"
 check "after upgrade: loaded copy has the change" grep -q e2e-marker "$ip2/scripts/guard.py"
 check "after upgrade: the snapshot's gh-board says 9.9.9" test "$("$ip2/bin/gh-board" --version)" = 9.9.9

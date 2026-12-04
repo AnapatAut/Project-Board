@@ -1,6 +1,6 @@
 {
   "name": "gh-board",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Safe steps for planning boards made of draft items in a private GitHub Project (v2): unique IDs, owner checks, writes read back.",
   "author": {
     "name": "AnapatAut"

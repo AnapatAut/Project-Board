@@ -575,3 +575,10 @@
 @ plugin/scripts/guard.py | guard: heredoc text is checked by what reads it
 -             quoted = m.group(4) is None or m.group(0).lstrip("<-").lstrip(" \t").startswith("\\")
 +             quoted = m.group(4) is None
+
+# ---- the guard hook blocks when the guard itself fails (0.2.2)
+@ plugin/hooks/hooks.json | plugin: manifest, hooks, skill and bin are wired to each other
+-             "statusMessage": "gh-board guard",
+-             "onFailure": "block"
++             "statusMessage": "gh-board guard",
++             "onFailure": "continue"

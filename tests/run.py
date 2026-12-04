@@ -1945,6 +1945,9 @@ def _(e):
         expect(re.fullmatch(pre["matcher"], t), f"matcher covers {t}")
     expect(pre["hooks"][0]["command"] == 'python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/guard.py"',
            pre["hooks"][0]["command"])
+    expect(pre["hooks"][0].get("onFailure") == "block",
+           f"a failing guard blocks the call: onFailure {pre['hooks'][0].get('onFailure')!r}")
+    expect("onFailure" not in hooks["SessionStart"][0]["hooks"][0], "SessionStart keeps the default")
     ss = hooks["SessionStart"][0]["hooks"][0]["command"]
     expect(ss.endswith("guard.py\" --session-start"), ss)
     p = subprocess.run([sys.executable, "-I", GUARD, "--session-start"], capture_output=True,

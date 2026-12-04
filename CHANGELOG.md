@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.2
+
+- Load without a restart: after an install or an upgrade, run `/reload-plugins` in open Claude
+  Code sessions in the folder (or start a new session). The installer says so after both.
+- Guard: its hook has `"onFailure": "block"`. A guard that exits with an error, times out or
+  finds no `python3` now blocks Bash, Edit, Write and MCP calls instead of letting them run
+  unguarded. A missing guard script already blocked them.
+
 ## 0.2.1
 
 - Guard: a redirect is refused only when its target is in gh-board's configs or install, or,

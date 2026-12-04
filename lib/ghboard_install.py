@@ -1168,7 +1168,7 @@ def cmd_install(target, apply):
     say("plan for %s" % target)
     plan.execute()
     if apply:
-        say("installed gh-board %s in %s. Restart Claude Code sessions in this directory to load it." % (VERSION, target))
+        say("installed gh-board %s in %s. %s" % (VERSION, target, LOAD_HINT))
     return 0
 
 
@@ -1312,6 +1312,10 @@ def previous(m):
     return dict(m, **m["previous"]) if m.get("pending") and isinstance(m.get("previous"), dict) else m
 
 
+LOAD_HINT = ("Run /reload-plugins in open Claude Code sessions in this directory (or start a new "
+             "session) to load it.")
+
+
 def cmd_upgrade(target, apply):
     m = load_manifest(target)
     if not m:
@@ -1349,6 +1353,8 @@ def cmd_upgrade(target, apply):
     tidy()
     say("plan for %s" % target)
     plan.execute()
+    if apply and (base["version"] != VERSION or m.get("pending")):
+        say("upgraded gh-board in %s to %s. %s" % (target, VERSION, LOAD_HINT))
     return 0
 
 
