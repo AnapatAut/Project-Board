@@ -1820,6 +1820,74 @@ def _(e):
         expect(_bash(e, cmd) is None, cmd)
 
 
+@test("guard: redirects: into the configs or install, or an untold target, refused; others pass")
+def _(e):
+    other = os.path.join(e.home, "tools", "other", ".claude", "gh-board", "m")
+    for cmd in ("echo x > ~/.config/gh-board/a.json", "echo x >>~/.config/gh-board/a.json",
+                "echo x >| .claude/gh-board/m", "echo x &> .claude/gh-board/m",
+                "echo x >& .claude/gh-board/m", "echo x >& .claude/gh-board/ls",
+                "cat <> .claude/gh-board/m",
+                "echo x > " + os.path.join(e.dir, ".claude", "gh-board", "m"),
+                "echo x > " + other, "echo x > './.claude/gh-board/m'",
+                "D=~/.config/gh-board; echo x > $D/a.json", "ls ~/.config/gh-board; echo > *.json",
+                "cd ~/.config/gh-board && echo x > a.json", "ls .claude/gh-board; echo x > \"$OUT\"",
+                "ls .claude/gh-board 'unbalanced > x", "sh -c 'echo x > ~/.config/gh-board/t'"):
+        r = _bash(e, cmd)
+        expect(r and "refused" in r, f"{cmd!r}: {r}")
+    for cmd in ("ls -la ~/tools/alula/.claude/gh-board 2>&1 | head",
+                "ls ~/tools/alula/.claude/gh-board 2>/dev/null", "cat ~/.config/gh-board/t.json >&2",
+                "ls .claude/gh-board 1>&- 2>/dev/stderr", "echo a > /tmp/x.txt && ls .claude/gh-board",
+                "ls .claude/gh-board > ~/docs/listing.txt", "echo 'a > b' && ls .claude/gh-board",
+                "# it's a comment\ncat ~/.config/gh-board/t.json 2>&1",
+                "echo hi # it's .claude/gh-board > x", "echo x > $OUT", "cd /tmp && echo x > a"):
+        r = _bash(e, cmd)
+        expect(r is None, f"{cmd!r} should pass: {r}")
+    # A relative target is taken from the session's folder (the event's cwd).
+    inst = os.path.join(e.dir, ".claude", "gh-board")
+    r = _guard({"tool_name": "Bash", "tool_input": {"command": "echo x > m"}, "cwd": inst},
+               e.home, e.dir)
+    expect(r and "refused" in r, f"cwd inside the install: {r}")
+    expect(_guard({"tool_name": "Bash", "tool_input": {"command": "echo x > m"}, "cwd": e.dir},
+                  e.home, e.dir) is None, "cwd outside the install should pass")
+    # An install folder that is a symlink: its real path is guarded too.
+    proj, real = os.path.join(e.dir, "p2"), os.path.join(e.dir, "elsewhere")
+    os.makedirs(os.path.join(proj, ".claude"))
+    os.makedirs(real)
+    os.symlink(real, os.path.join(proj, ".claude", "gh-board"))
+    r = _guard({"tool_name": "Bash", "tool_input": {"command": "echo x > " + os.path.join(
+        proj, ".claude", "gh-board", "m")}, "cwd": proj}, e.home, proj)
+    expect(r and "refused" in r, f"symlinked install: {r}")
+
+
+@test("guard: heredoc text is checked by what reads it: a shell runs it, cat or tee takes it as data")
+def _(e):
+    for cmd in ("bash <<'EOF'\nrm ~/.config/gh-board/a.json\nEOF",
+                "bash <<'EOF'\necho x > .claude/gh-board/manifest.json\nEOF",
+                "sh -s <<EOF\ngh project item-delete 3\nEOF",
+                "python3 - <<'EOF'\nopen('.claude/gh-board/x','w').write('1')\nEOF",
+                "cat <<EOF\n$(rm ~/.config/gh-board/a.json)\nEOF",
+                "cat <<EOF\n`rm ~/.config/gh-board/a.json`\nEOF",
+                "cat <<'EOF'\nok\nEOF\ngh project item-delete 3",
+                "cat <<-END\n\tx\n\tEND\nrm .claude/gh-board/m",
+                "echo '<<EOF'\ngh project item-delete 3\nEOF",
+                "ls .claude/gh-board # <<EOF\necho > .claude/gh-board/m\nEOF",
+                "tee ~/.config/gh-board/t <<'EOF'\nx\nEOF",
+                "python3 - <<'EOF'\nimport shutil; shutil.rmtree('.claude/gh-board')\nEOF"):
+        r = _bash(e, cmd)
+        expect(r and "refused" in r, f"{cmd!r}: {r}")
+    for cmd in ("cat > ~/docs/b.md <<'EOF'\nsee .claude/gh-board/ for the snapshot\nEOF",
+                "cat <<'EOF'\nsee .claude/gh-board/ > there\nEOF",
+                "cat <<\\EOF\n$(rm ~/.config/gh-board/a.json)\nEOF",
+                "cat <<\"EOF\"\n`rm ~/.config/gh-board/a.json`\nEOF",
+                "cat <<EOF > ~/docs/c.md\nplain text about ~/.config/gh-board, no $ HOME\nEOF",
+                "cat <<-'END'\n\tsee .config/gh-board\n\tEND\nls ~/.config/gh-board",
+                "tee ~/docs/t <<'EOF'\nx .claude/gh-board\nEOF",
+                "gh-board add --title t --body-file - <<'EOF'\nsee .claude/gh-board\nEOF",
+                "cat <<<'.claude/gh-board' > ~/docs/x"):
+        r = _bash(e, cmd)
+        expect(r is None, f"{cmd!r} should pass: {r}")
+
+
 @test("guard: Edit, Write, MultiEdit, NotebookEdit into the configs or the install are refused")
 def _(e):
     cfg = os.path.join(e.home, ".config", "gh-board")

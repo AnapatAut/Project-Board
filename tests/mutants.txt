@@ -348,16 +348,18 @@
 -     if _GRAPHQL_URL.search(cmd):
 +     if _GRAPHQL_URL.search(cmd) and "curl" not in cmd:
 
-@ plugin/scripts/guard.py | guard: commands naming gh-board's configs or install: only reading ones pass
--     if names_it and ">" in cmd:
-+     if names_it and ">>" in cmd:
+@ plugin/scripts/guard.py | guard: redirects: into the configs or install, or an untold target, refused
+-         if names_it and ">" in cmd:
++         if names_it and ">>" in cmd:
 
 @ plugin/scripts/guard.py | guard: commands naming gh-board's configs or install: only reading ones pass
 -         if names_it and any(n in part for n in names) and prog not in READ_ONLY_COMMANDS:
 +         if names_it and any(n in part for n in names) and prog in ("rm", "mv", "sed"):
 
 @ plugin/scripts/guard.py | guard: Edit, Write, MultiEdit, NotebookEdit into the configs or the install are refused
+-         path = os.path.join(project_dir or os.getcwd(), path)
 -     real = os.path.realpath(path)
++         path = os.path.join(project_dir or os.getcwd(), path)
 +     real = os.path.abspath(path)
 
 @ plugin/scripts/guard.py | guard: Edit, Write, MultiEdit, NotebookEdit into the configs or the install are refused
@@ -501,3 +503,75 @@
 +         it = _fresh(ctx, ref)
 +         note = _read_note(ctx, body_file)
 +         owner_check(ctx, it, "note")
+
+# ---- the guard: redirect targets and heredoc text (0.2.1)
+@ plugin/scripts/guard.py | guard: redirects: into the configs or install, or an untold target, refused
+-         return "inside"
++         return None
+
+@ plugin/scripts/guard.py | guard: redirects: into the configs or install, or an untold target, refused
+-     if any(_inside(real, d) for d in guarded) or re.search(
++     if re.search(
+
+@ plugin/scripts/guard.py | guard: redirects: into the configs or install, or an untold target, refused
+-             r"/\.(?:claude|config)/gh-board(?:/|$)", real):
++             r"/\.(?:claude|config)/gh-board(?:/|$)", "-"):
+
+@ plugin/scripts/guard.py | guard: redirects: into the configs or install, or an untold target, refused
+-         return "unknown" if names_it else None
+-     path = os.path.expanduser(target)
++         return None
++     path = os.path.expanduser(target)
+
+@ plugin/scripts/guard.py | guard: redirects: into the configs or install, or an untold target, refused
+-             return "unknown" if names_it else None
+-         path = os.path.join(cwd, path)
++             return None
++         path = os.path.join(cwd, path)
+
+@ plugin/scripts/guard.py | guard: redirects: into the configs or install, or an untold target, refused
+-     has_cd = any((_words(p) or [""])[0] in ("cd", "pushd", "popd") for _, _, p in parts)
++     has_cd = any((_words(p) or [""])[0] in ("pushd", "popd") for _, _, p in parts)
+
+@ plugin/scripts/guard.py | guard: redirects: into the configs or install, or an untold target, refused
+-         if t.endswith("&") and re.fullmatch(r"[0-9]+-?|-", nxt):
++         if t.endswith("&"):
+
+@ plugin/scripts/guard.py | guard: redirects: into the configs or install, or an untold target, refused
+-         if ">" not in t or t.strip("<>|&();") or k + 1 >= len(toks):
++         if t not in (">", ">>") or k + 1 >= len(toks):
+
+@ plugin/scripts/guard.py | guard: redirects: into the configs or install, or an untold target, refused
+-         cwd = event.get("cwd") if isinstance(event.get("cwd"), str) else None
++         cwd = None
+
+@ plugin/scripts/guard.py | guard: redirects: into the configs or install, or an untold target, refused
+-             i = n if j < 0 else j  # a comment: dropped (it runs nothing)
+-             continue
++             put(cmd[i:n if j < 0 else j])
++             i = n if j < 0 else j
++             continue
+
+@ plugin/scripts/guard.py | guard: heredoc text is checked by what reads it
+-         if prog in _DATA_READERS and (quoted or not re.search(r"\$\(|`", text)):
++         if prog in _DATA_READERS:
+
+@ plugin/scripts/guard.py | guard: heredoc text is checked by what reads it
+-         if prog in _DATA_READERS and (quoted or not re.search(r"\$\(|`", text)):
++         if prog not in _SHELLS:
+
+@ plugin/scripts/guard.py | guard: heredoc text is checked by what reads it
+-         if prog not in _SHELLS and any(n in text for n in names):
++         if False:
+
+@ plugin/scripts/guard.py | guard: heredoc text is checked by what reads it
+-                     if (line.lstrip("\t") if dash else line) == delim:
++                     if line == delim:
+
+@ plugin/scripts/guard.py | guard: heredoc text is checked by what reads it
+-         if c in "'\"":
++         if c in "\"":
+
+@ plugin/scripts/guard.py | guard: heredoc text is checked by what reads it
+-             quoted = m.group(4) is None or m.group(0).lstrip("<-").lstrip(" \t").startswith("\\")
++             quoted = m.group(4) is None

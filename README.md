@@ -75,6 +75,15 @@ registered with Claude Code as that folder's own marketplace (local scope); a ma
 `.claude/gh-board/manifest.json`; gh-board's entries in `.claude/settings.local.json`; and
 lines in the repo's local `.git/info/exclude` (never committed). Nothing else of the project.
 
+The guard (a hook in sessions of that folder) refuses `gh api graphql`, GitHub GraphQL URLs,
+`gh api` on projectsV2, and `gh project` except list, view, item-list and field-list. The board
+configs (`~/.config/gh-board`) and the install (`.claude/gh-board`) change only through
+`gh-board init` and the installer: an edit tool or a non-reading command on them, or a redirect
+into them, is refused. In a command that names them, so is a redirect whose target the guard
+cannot tell (a variable, a glob, a relative path after `cd`); `2>&1` and `/dev/null` pass.
+Heredoc text is checked by what reads it: a shell runs it (checked as commands), `cat` or `tee`
+takes it as text. It stops accidents, not a session set on going around it.
+
 | command | what it does |
 |---|---|
 | `./install.sh --status DIR` | the install's state and the board bound to it; never writes (exit 0 healthy, 4 problems) |

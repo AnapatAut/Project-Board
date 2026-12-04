@@ -4,7 +4,11 @@
     - Bash: `gh api graphql` (any), `gh api` on a projectsV2 path, a GitHub GraphQL URL (curl
       and the like), and `gh project` with any subcommand but list, view, item-list, field-list;
       a command naming gh-board's configs (~/.config/gh-board) or this folder's install
-      (.claude/gh-board) unless every part of it only reads (cat, ls, head, ...) with no `>`;
+      (.claude/gh-board) unless every part of it only reads (cat, ls, head, ...); a redirect
+      into either (or, in a command that names them, one whose target it cannot tell: a
+      variable, a glob, a relative path after cd). Heredoc text is checked by what reads it:
+      a shell runs it (checked as commands), a reading command (cat, ...) or tee takes it as
+      data (not checked, unless unquoted with $( or `), anything else as commands;
     - Edit, Write, MultiEdit, NotebookEdit: a file in either of those folders;
     - an MCP tool whose name says it changes a Project (e.g. a project item update).
     Anything else is left to the normal permission flow (this hook never allows).
@@ -36,6 +40,9 @@ _SEPARATORS = re.compile(r"\|\||&&|[;|&\n]|\$\(|`|\(|\)")
 _WRAPPERS = {"env", "command", "builtin", "exec", "nohup", "time", "nice", "sudo", "xargs",
              "stdbuf", "setsid", "timeout"}
 _SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+_DATA_READERS = READ_ONLY_COMMANDS | {"tee"}
+_HEREDOC = re.compile(r"<<(-?)[ \t]*(?:'([^'\n]*)'|\"([^\"\n]*)\"|\\?([A-Za-z0-9_.@%+-]+))")
+_DEV = {"/dev/null", "/dev/stdout", "/dev/stderr"}
 
 
 def deny(reason):
@@ -94,18 +101,172 @@ def _project_subcommand(args):
     return ""
 
 
-def check_bash(cmd, project_dir, depth=0):
+def heredocs(cmd):
+    """(the command without its heredoc text and comments, [(offset of the << in it, text,
+    quoted)]).
+
+    Scans outside quotes, as the shell does: a << in a quoted string or a comment starts no
+    heredoc. Text that never meets its end line runs to the end."""
+    out, docs, pending, q, i, n = [], [], [], None, 0, len(cmd)
+    pos = 0
+
+    def put(t):
+        nonlocal pos
+        out.append(t)
+        pos += len(t)
+
+    while i < n:
+        c = cmd[i]
+        if q:
+            if c == "\\" and q != "'" and i + 1 < n:
+                put(cmd[i:i + 2])
+                i += 2
+                continue
+            if c == ("'" if q == "$'" else q):
+                q = None
+            put(c)
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n and cmd[i + 1] != "\n":
+            put(cmd[i:i + 2])
+            i += 2
+            continue
+        if c == "$" and cmd.startswith("$'", i):
+            q = "$'"
+            put("$'")
+            i += 2
+            continue
+        if c in "'\"":
+            q = c
+            put(c)
+            i += 1
+            continue
+        if c == "#" and (i == 0 or cmd[i - 1] in " \t\n;&|()"):
+            j = cmd.find("\n", i)
+            i = n if j < 0 else j  # a comment: dropped (it runs nothing)
+            continue
+        if cmd.startswith("<<<", i):
+            put("<<<")
+            i += 3
+            continue
+        m = _HEREDOC.match(cmd, i) if cmd.startswith("<<", i) else None
+        if m:
+            quoted = m.group(4) is None or m.group(0).lstrip("<-").lstrip(" \t").startswith("\\")
+            delim = next(g for g in m.group(2, 3, 4) if g is not None)
+            pending.append((pos, delim, m.group(1) == "-", quoted))
+            put(m.group(0))
+            i = m.end()
+            continue
+        if c == "\n" and pending:
+            put(c)
+            i += 1
+            for at, delim, dash, quoted in pending:
+                body = []
+                while i < n:
+                    j = cmd.find("\n", i)
+                    line, i = (cmd[i:], n) if j < 0 else (cmd[i:j], j + 1)
+                    if (line.lstrip("\t") if dash else line) == delim:
+                        break
+                    body.append(line)
+                docs.append((at, "\n".join(body), quoted))
+            pending = []
+            continue
+        put(c)
+        i += 1
+    docs.extend((at, "", quoted) for at, _, _, quoted in pending)
+    return "".join(out), docs
+
+
+def _parts(cmd):
+    """[(start, end, text)] of the parts between separators."""
+    out, at = [], 0
+    for m in _SEPARATORS.finditer(cmd):
+        out.append((at, m.start(), cmd[at:m.start()]))
+        at = m.end()
+    out.append((at, len(cmd), cmd[at:]))
+    return out
+
+
+def _redirect_targets(cmd):
+    """The file targets of the command's redirects (>, >>, >|, &>, <>, >&FILE), or None if
+    the command does not split into words (an unbalanced quote)."""
+    lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    lex.commenters = ""
+    try:
+        toks = list(lex)
+    except ValueError:
+        return None
+    out = []
+    for k, t in enumerate(toks):
+        if ">" not in t or t.strip("<>|&();") or k + 1 >= len(toks):
+            continue
+        nxt = toks[k + 1]
+        if t.endswith("&") and re.fullmatch(r"[0-9]+-?|-", nxt):
+            continue  # 2>&1, >&2, 1>&-: a copy of an open file, no file named
+        out.append(nxt)
+    return out
+
+
+def _redirect_problem(target, cwd, guarded, has_cd, names_it):
+    if target in _DEV:
+        return None
+    if re.search(r"[$`*?\[{]", target) or target.startswith("~") and (
+            os.path.expanduser(target) == target):
+        return "unknown" if names_it else None
+    path = os.path.expanduser(target)
+    if not os.path.isabs(path):
+        if has_cd:
+            return "unknown" if names_it else None
+        path = os.path.join(cwd, path)
+    real = os.path.realpath(path)
+    if any(_inside(real, d) for d in guarded) or re.search(
+            r"/\.(?:claude|config)/gh-board(?:/|$)", real):
+        return "inside"
+    return None
+
+
+def check_bash(cmd, project_dir, depth=0, cwd=None):
     if depth > 3:
         return "a command nested too deep to check is refused"
     if _GRAPHQL_URL.search(cmd):
         return "a call to GitHub's GraphQL API is refused here: use gh-board"
+    cwd = cwd or project_dir or os.getcwd()
     home = os.path.expanduser("~")
     names = [".config/gh-board", os.path.join(home, ".config", "gh-board"), ".claude/gh-board"]
+    cmd, docs = heredocs(cmd)
     names_it = any(n in cmd for n in names)
-    if names_it and ">" in cmd:
-        return ("a redirect in a command that names gh-board's configs or install is refused: "
-                "they change only through gh-board init and the installer")
-    for part in _SEPARATORS.split(cmd):
+    parts = _parts(cmd)
+    has_cd = any((_words(p) or [""])[0] in ("cd", "pushd", "popd") for _, _, p in parts)
+    targets = _redirect_targets(cmd)
+    if targets is None:
+        if names_it and ">" in cmd:
+            return ("a redirect in a command that names gh-board's configs or install, in a "
+                    "command the guard cannot split into words, is refused")
+        targets = []
+    guarded = guarded_dirs(project_dir)
+    for t in targets:
+        why = _redirect_problem(t, cwd, guarded, has_cd, names_it)
+        if why == "inside":
+            return (f"a redirect into gh-board's configs or install ({t}) is refused: they "
+                    "change only through gh-board init and the installer")
+        if why:
+            return (f"a redirect whose target the guard cannot tell ({t}: a variable, a glob, "
+                    "or a relative path after cd) in a command that names gh-board's configs "
+                    "or install is refused")
+    for at, text, quoted in docs:
+        part = next((p for s, e, p in parts if s <= at <= e), "")
+        words = _words(part)
+        prog = os.path.basename(words[0]) if words else ""
+        if prog in _DATA_READERS and (quoted or not re.search(r"\$\(|`", text)):
+            continue  # data: cat, tee and the like take it as text
+        r = check_bash(text, project_dir, depth + 1, cwd)
+        if r:
+            return r
+        if prog not in _SHELLS and any(n in text for n in names):
+            return (f"`{prog}` reading heredoc text that names gh-board's configs or install "
+                    "is refused: only a reading command (cat, ...) or tee may take such text")
+    for _, _, part in parts:
         words = _words(part)
         if not words:
             continue
@@ -113,11 +274,11 @@ def check_bash(cmd, project_dir, depth=0):
         if prog in _SHELLS and "-c" in words[1:]:
             i = words.index("-c")
             if i + 1 < len(words):
-                r = check_bash(words[i + 1], project_dir, depth + 1)
+                r = check_bash(words[i + 1], project_dir, depth + 1, cwd)
                 if r:
                     return r
         if prog == "eval":
-            r = check_bash(" ".join(words[1:]), project_dir, depth + 1)
+            r = check_bash(" ".join(words[1:]), project_dir, depth + 1, cwd)
             if r:
                 return r
         if prog == "gh" and len(words) > 1:
@@ -168,7 +329,8 @@ def check(event, project_dir):
         ti = {}
     if tool == "Bash":
         cmd = ti.get("command")
-        return check_bash(cmd, project_dir) if isinstance(cmd, str) else None
+        cwd = event.get("cwd") if isinstance(event.get("cwd"), str) else None
+        return check_bash(cmd, project_dir, cwd=cwd) if isinstance(cmd, str) else None
     if tool in EDIT_TOOLS:
         return check_edit(ti, project_dir)
     if tool.startswith("mcp__") and _MCP_PROJECT_WRITE.search(tool):

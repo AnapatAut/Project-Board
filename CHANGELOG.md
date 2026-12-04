@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.1
+
+- Guard: a redirect is refused only when its target is in gh-board's configs or install, or,
+  in a command that names them, when the guard cannot tell the target (a variable, a glob, a
+  relative path after `cd`). Before, any `>` in such a command was refused, `2>&1` and
+  `2>/dev/null` too.
+- Guard: heredoc text is checked by what reads it. A shell runs it, so it is checked as
+  commands; `cat` and `tee` take it as text, so text that only mentions those folders passes.
+  Before, each line of it was checked as a command.
+
 ## 0.2.0
 
 - `note ITEM --body-file F --as NAME [--since SHA]`: add a dated note, signed with the session,
