@@ -229,7 +229,7 @@
 +     if False:
 
 @ plugin/ghboard/config.py | an unknown key, a missing key
--     if set(cfg) != KEYS:
+-     if not KEYS <= set(cfg) <= KEYS | OPTIONAL_KEYS:
 +     if not KEYS <= set(cfg):
 
 @ plugin/ghboard/init.py | no terminal to answer: not written
@@ -582,3 +582,133 @@
 -             "onFailure": "block"
 +             "statusMessage": "gh-board guard",
 +             "onFailure": "continue"
+
+# The privacy scan (0.3.0): each write path scans the caller's text; dropping one turns a test red.
+@ plugin/ghboard/ops.py | privacy: add: a node id or private name
+-     privacy.check(ctx, [("title", privacy.one_line(title)), ("body", body),
++     privacy.check(ctx, [("title", None), ("body", body),
+
+@ plugin/ghboard/ops.py | privacy: add: a node id or private name
+-                         ("--note", privacy.one_line(note))])
++                         ("--note", None)])
+
+@ plugin/ghboard/ops.py | privacy: add: a node id or private name
+-     privacy.check(ctx, [("title", privacy.one_line(title)), ("body", body),
++     privacy.check(ctx, [("title", privacy.one_line(title)), ("body", None),
+
+@ plugin/ghboard/ops.py | privacy: note (file, stdin), done --note-file
+-         raise Refused(f"note not written: {e}")
+-     privacy.check(ctx, [("note", text)])
++         raise Refused(f"note not written: {e}")
+
+@ plugin/ghboard/ops.py | privacy: note (file, stdin), done --note-file
+-         privacy.check(ctx, [("--not-needed", privacy.one_line(not_needed))])
++         pass
+
+@ plugin/ghboard/ops.py | privacy: note (file, stdin), done --note-file
+-         raise UsageError(f"status is one of: {', '.join(STATUSES)}")
+-     privacy.check(ctx, [("--note", privacy.one_line(note))])
++         raise UsageError(f"status is one of: {', '.join(STATUSES)}")
+
+@ plugin/ghboard/ops.py | privacy: note (file, stdin), done --note-file
+-             raise UsageError(f"bad session name {n!r}")
+-     privacy.check(ctx, [("--note", privacy.one_line(note))])
++             raise UsageError(f"bad session name {n!r}")
+
+@ plugin/ghboard/ops.py | privacy: edit: a new or changed line
+-         privacy.check(ctx, [("body", privacy.new_lines(cur, new))])
++         pass
+
+@ plugin/ghboard/ops.py | privacy: edit: a new or changed line
+-         privacy.check(ctx, [("body", privacy.new_lines(cur, new))])
++         privacy.check(ctx, [("body", new)])
+
+@ plugin/ghboard/privacy.py | privacy: edit: a new or changed line
+-         if tag in ("replace", "insert"):
++         if tag in ("insert",):
+
+@ plugin/ghboard/privacy.py | privacy: each list is read
+-     if names is not None:
++     if names is not None and False:
+
+@ plugin/ghboard/privacy.py | privacy: each list is read
+-              home / ".config" / "devproc" / "private-names"]
++              ]
+
+@ plugin/ghboard/privacy.py | privacy: each list is read
+-         paths.append(g / "privacy-local")
++         pass
+
+@ plugin/ghboard/privacy.py | privacy: each list is read
+-     return re.compile(f"{_EDGE_BEFORE}(?:{alt}){_EDGE_AFTER}", re.IGNORECASE)
++     return re.compile(f"{_EDGE_BEFORE}(?:{alt}){_EDGE_AFTER}")
+
+@ plugin/ghboard/privacy.py | privacy: each list is read
+-     return re.compile(f"{_EDGE_BEFORE}(?:{alt}){_EDGE_AFTER}", re.IGNORECASE)
++     return re.compile(f"(?:{alt}){_EDGE_AFTER}", re.IGNORECASE)
+
+@ plugin/ghboard/privacy.py | privacy: each list is read
+-     return re.compile(f"{_EDGE_BEFORE}(?:{alt}){_EDGE_AFTER}", re.IGNORECASE)
++     return re.compile(f"{_EDGE_BEFORE}(?:{alt})", re.IGNORECASE)
+
+@ plugin/ghboard/privacy.py | privacy: each list is read
+-         line = line.strip()
+-         if line and not line.startswith("#"):
++         if line.strip():
+
+@ plugin/ghboard/privacy.py | privacy: a list that others can write
+-     if st.st_mode & 0o022:
++     if st.st_mode & 0o000:
+
+@ plugin/ghboard/privacy.py | privacy: allow: a person's entry
+-                     if not m.group(0) or (rule, m.group(0)) in allowed:
++                     if not m.group(0) or m.group(0) in {t for _, t in allowed}:
+
+@ plugin/ghboard/privacy.py | privacy: allow: a person's entry
+-                     if not m.group(0) or (rule, m.group(0)) in allowed:
++                     if not m.group(0) or (rule, m.group(0).lower()) in {(r, x.lower()) for r, x in allowed}:
+
+@ plugin/ghboard/privacy.py | privacy: allow: a person's entry
+-     allow = ctx.cfg.get("allow", []) if ctx is not None else []
++     allow = ctx.cfg.get("allow", []) if ctx is not None else []
++     if ctx is not None and ctx.override:
++         return
+
+@ plugin/ghboard/privacy.py | privacy: add: a node id or private name
+-                     hits.append((label, no, m.start() + 1, len(m.group(0)), rule))
++                     hits.append((label, no, m.start() + 1, len(m.group(0)), rule + " " + m.group(0)))
+
+@ plugin/ghboard/privacy.py | privacy: the shared rules catch each kind
+-             rules.append((name, re.compile(rx.replace("@TESTUSERS@", "(?!)"), re.ASCII)))
++             rules.append((name, re.compile(rx.replace("@TESTUSERS@", ""), re.ASCII)))
+
+@ plugin/ghboard/privacy.py | privacy: the rules file: every rule named once
+-             raise ConfigError(f"privacy rules line {n} ({name}) does not compile: {e}: nothing sent")
++             continue
+
+@ plugin/ghboard/privacy.py | privacy: the rules file: every rule named once
+-         if name in seen or name == NAME_RULE:
++         if name == NAME_RULE:
+
+@ plugin/ghboard/privacy.py | privacy: the rules file: every rule named once
+-     if not rules:
+-         raise ConfigError(f"no privacy rules in {RULES_FILE}: nothing sent")
++     if not rules:
++         pass
+
+@ plugin/ghboard/privacy.py | privacy: the rules file: every rule named once
+-             raise ConfigError(f"privacy rules line {n} is not \"name regex\" ({RULES_FILE}): "
+-                               "nothing sent")
++             continue
+
+@ plugin/ghboard/config.py | privacy: allow: a person's entry
+-         _validate_allow(cfg["allow"], bad)
++         pass
+
+@ plugin/ghboard/config.py | privacy: allow: a person's entry
+-         if not isinstance(a["rule"], str) or a["rule"] not in known:
++         if not isinstance(a["rule"], str):
+
+@ plugin/ghboard/config.py | privacy: allow: a person's entry
+-             if not isinstance(v, str) or not v.strip() or len(v) > most or "\n" in v or "\r" in v:
++             if not isinstance(v, str) or len(v) > most:

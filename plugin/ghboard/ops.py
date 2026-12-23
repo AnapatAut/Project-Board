@@ -11,7 +11,7 @@ import difflib
 import socket
 import sys
 
-from . import gh, rules
+from . import gh, privacy, rules
 from .board import Board
 from .errors import BoardError, GhError, Refused, UsageError, WriteUnknown
 from .lock import BoardLock, audit
@@ -271,6 +271,8 @@ def cmd_add(ctx, title, body_file, status, order, machine, note):
     if rules.owner_of(body)[0] != "none" or rules.later_owner_lines(body):
         raise UsageError("the body must have no Owner: line: for an In Progress item use "
                          "--status 'In Progress' --as NAME and gh-board writes it")
+    privacy.check(ctx, [("title", privacy.one_line(title)), ("body", body),
+                        ("--note", privacy.one_line(note))])
     if status not in ("Todo", "In Progress"):
         raise UsageError("a new item is Todo or In Progress")
     if status == "In Progress":
@@ -392,6 +394,7 @@ def cmd_status(ctx, ref, status, machine, note):
                          "and the Owner line)")
     if status not in STATUSES:
         raise UsageError(f"status is one of: {', '.join(STATUSES)}")
+    privacy.check(ctx, [("--note", privacy.one_line(note))])
     b = ctx.board
     with BoardLock(b.name):
         it = _fresh(ctx, ref)
@@ -442,6 +445,7 @@ def cmd_owner(ctx, ref, set_name, clear, hand_to, machine, note):
     for n in (set_name, hand_to):
         if n is not None and not rules.NAME.match(n):
             raise UsageError(f"bad session name {n!r}")
+    privacy.check(ctx, [("--note", privacy.one_line(note))])
     with BoardLock(b.name):
         it = _fresh(ctx, ref)
         state, name = rules.owner_of(it.body or "")
@@ -492,9 +496,11 @@ def _read_note(ctx, path):
         raise UsageError("a note needs --as NAME (your exact session name): it is signed with it")
     text = _read_body_file(path)
     try:
-        return rules.check_note(text)
+        note = rules.check_note(text)
     except ValueError as e:
         raise Refused(f"note not written: {e}")
+    privacy.check(ctx, [("note", text)])
+    return note
 
 
 def _add_note(it, body, ctx, note, date):
@@ -541,6 +547,7 @@ def cmd_done(ctx, ref, not_needed, note_file=None):
             raise UsageError(str(e))
         if not not_needed or len(not_needed) > 500:
             raise UsageError("--not-needed needs a reason of 1 to 500 characters")
+        privacy.check(ctx, [("--not-needed", privacy.one_line(not_needed))])
     note = _read_note(ctx, note_file) if note_file is not None else None
     date = _today()
     with BoardLock(b.name):
@@ -598,6 +605,7 @@ def cmd_edit(ctx, ref, body_file, since):
         if new == cur:
             out(f"{label(it)}: body unchanged")
             return 0
+        privacy.check(ctx, [("body", privacy.new_lines(cur, new))])
         now = guarded_write(ctx, it, {"body": new}, "edit")
     out(f"{label(now)}: body replaced (body-sha256 {rules.sha(now.body or '')})")
     return 0

@@ -1,0 +1,46 @@
+# Generic privacy rules, read by two checkers: tools/privacy-check.sh (this repo's git hooks)
+# and gh-board itself (plugin/ghboard/privacy.py: the text of a board write). One rule per line:
+# its name (lowercase letters, digits and -), spaces, then a regex matched anywhere in a line
+# (Perl's grep -P and Python's re both take it). A refusal names the rule, so keep names stable:
+# a board config's "allow" entries refer to them. They hold no real names: those go in
+# <git dir>/privacy-local (and gh-board's private-names lists).
+# Write each rule so that its own text does not match it (this file is checked too).
+
+# Home folders other than the test containers' users (/home/$u in scripts is fine).
+# @TESTUSERS@ is filled in by tools/privacy-check.sh: every `mkuser NAME` in tests/ and every
+# `useradd … NAME` in tests/sandbox*/Dockerfile; gh-board fills in none (no home is allowed).
+home-path           /home/(?!(?:@TESTUSERS@)(?:/|\b)|\$|\{)[A-Za-z0-9_][A-Za-z0-9._-]*
+macos-home-path     /Users/(?!Shared\b)[A-Za-z0-9_][A-Za-z0-9._-]*
+# The same in the folder names Claude Code makes from a path under ~/.claude/projects/ (each
+# slash turned into a dash).
+home-path-dashed    (?<![A-Za-z0-9-])-home-(?!(?:@TESTUSERS@)-)[A-Za-z0-9_]
+
+# Links to and ids of claude.ai sessions; the session trailer git commits can carry.
+claude-session-link claude\.ai/(?:code|chat|share)\b
+claude-session-id   \bsession_0[0-9A-Za-z]{8,}
+session-trailer     Claude-Session[:]
+
+# A UUID, except a test one made of one digit (77777777-7777-4777-8777-777777777777).
+uuid                \b(?!([0-9a-f])\1{7}-)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b
+
+# Any email, except GitHub noreply ones, git@github.com and Anthropic's noreply.
+email               (?<![A-Za-z0-9._%+-])(?![0-9]+\+[A-Za-z0-9-]+@users\.noreply\.github\.com\b|git@github\.com\b|noreply@anthropic\.com\b)[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b
+
+# Tailscale: MagicDNS names, tailnet addresses (100.64/10, the CGNAT range), auth keys.
+tailscale-name      \.ts\.net\b
+tailnet-address     \b100\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}\b
+tailscale-key       \btskey-[A-Za-z0-9-]{10,}
+
+# Credentials.
+github-token        \b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}
+github-pat          \bgithub_pat_[A-Za-z0-9_]{20,}
+anthropic-key       \bsk-ant-[A-Za-z0-9_-]{10,}
+aws-key             \bAKIA[0-9A-Z]{16}\b
+private-key         -----BEGIN (?:[A-Z]+ )*PRIVATE KEY-----
+discord-webhook     discord(?:app)?\.com/api/webhooks/
+slack-webhook       hooks\.slack\.com/services/
+slack-token         \bxox[abpr]-[A-Za-z0-9-]{10,}
+
+# GitHub node ids of Projects, their fields, items and drafts (real ones are long; the tests'
+# fake ids have under 12 characters after the prefix). They live only in ~/.config/gh-board.
+board-node-id       \b(?:PVT|PVTI|PVTF|PVTIF|PVTSSF|PVTFSV|PVTSSFV|DI)_[A-Za-z0-9_-]{12,}

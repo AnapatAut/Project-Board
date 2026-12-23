@@ -55,6 +55,10 @@ Python 3 (standard library only), calling `gh api graphql` (gh does the login). 
    `GH_HOST`. Requests go on stdin (`gh api graphql --input -`), never as `-f`/`-F` arguments.
 10. **Text from GitHub is shown safely**: `list` and `show` print control, bidi and separator
     characters as `\xNN`/`\uNNNN`, so an escape sequence in a title cannot drive the terminal.
+11. **Privacy scan before every write that sends text** (`add`, `edit`, `note`, `done
+    --note-file`, `done --not-needed`, and an Owner-line `--note` of `add`, `status`, `owner`):
+    a hit refuses the write, exit 1, nothing sent. It shows the rule and the place (line,
+    column, length), never the text. See [Privacy scan](#privacy-scan).
 
 ## Install (per folder)
 
@@ -160,6 +164,39 @@ never list, an existing config, and a Project without exactly: Status (single se
 Progress, Done), ID (number), Order (number). `--print` only shows it; `--repo Owner/Name` if
 the folder's origin is not the repo.
 
+A person may add `"allow"`, for false alarms of the privacy scan: each entry lets one rule's
+exact text through, and says why. The guard refuses sessions any edit of this folder:
+
+```json
+"allow": [{"rule": "private-name", "text": "Orion", "reason": "also the product's public name"}]
+```
+
+## Privacy scan
+
+Before a write, gh-board scans the text the caller gives:
+- the title, the body (a file or stdin), a note, a `--not-needed` reason and an Owner-line
+  `--note`;
+- for `edit`, only the lines that are new or changed against the body on the board.
+
+It does not scan gh-board's own lines (the Owner line with its machine, a note header), nor text
+already on GitHub. `--override` does not skip the scan.
+
+- **Rules**: `plugin/privacy-rules`, shared with this repo's git hooks. They catch home paths,
+  claude.ai session links and ids, UUIDs, emails, Tailscale names, addresses and keys, tokens
+  and keys, webhooks, and board node ids (`PVT_…`, `PVTI_…`, `DI_…` of real length).
+- **Private names**: each of these lists that exists, one name per line (`#` lines skipped).
+  A name is matched in any case where no letter or digit touches it.
+  - `~/.config/gh-board/private-names`
+  - `~/.config/devproc/private-names`
+  - `privacy-local` in the current repo's git folder
+
+  A list must be a regular file of yours that no one else can write.
+- **On a hit**: `privacy: refused, nothing sent`, then one line per hit, e.g.
+  `body line 4, column 12 (21 characters): rule board-node-id`. Exit 1.
+- **False alarm**: a person adds an `"allow"` entry to the board's config (see Config). No flag
+  can skip the scan.
+- **No pass by failure**: an unreadable rules file or list stops the write (exit 2).
+
 ## Commands
 
 ITEM is `N`, `"item N"` or a `PVTI_…` id. Common options: `--board NAME` (default: the board
@@ -225,9 +262,10 @@ logged out (empty GH_CONFIG_DIR), so a test cannot reach a real board.
 
 ## Privacy
 
-`tools/privacy-check.sh` with `tools/privacy-rules` and the local list `.git/privacy-local`
-(never committed) refuses commits and pushes that name a machine, a user, a session, an email
-or a real Project/item id. Install the hooks once per clone: `tools/install-hooks.sh`.
+`tools/privacy-check.sh` with `plugin/privacy-rules` (the rules gh-board's own scan uses) and the
+local list `.git/privacy-local` (never committed) refuses commits and pushes that name a machine,
+a user, a session, an email or a real Project/item id. Install the hooks once per clone:
+`tools/install-hooks.sh` (again after a change to the checker or the rules).
 
 ## License
 

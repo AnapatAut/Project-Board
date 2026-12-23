@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.3.0
+
+- Privacy scan: before a write, gh-board scans the text the caller gives:
+  - the title and the body (a file or stdin) of `add`;
+  - a note (`note`, `done --note-file`), a `--not-needed` reason, an Owner-line `--note`;
+  - for `edit`, the lines that are new or changed against the body on the board.
+
+  A hit refuses the write: exit 1, nothing sent, the rule and place shown, never the text. The
+  scan reads two sources:
+  - the rules in `plugin/privacy-rules` (home paths, session links and ids, UUIDs, emails,
+    Tailscale names and addresses, credentials, board node ids);
+  - each private-names list that exists: `~/.config/gh-board/private-names`,
+    `~/.config/devproc/private-names`, and `privacy-local` in the repo's git folder.
+
+  gh-board's own lines (the Owner line with its machine, a note header) and text already on
+  GitHub are not scanned. `--override` does not skip it.
+- Config: an optional `"allow"` list of `{"rule", "text", "reason"}`. A person lets one rule's
+  exact text through. There is no flag for it.
+- The privacy rules moved from `tools/` to `plugin/privacy-rules` and each got a name. The git
+  hooks read them there: run `tools/install-hooks.sh` again in a clone.
+
 ## 0.2.2
 
 - Load without a restart: after an install or an upgrade, run `/reload-plugins` in open Claude

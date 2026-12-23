@@ -9,7 +9,8 @@
 #   tools/privacy-check.sh --text LABEL S  one string, e.g. a ref name (pre-push hook)
 # The hooks run an installed copy of this script and its rules (tools/install-hooks.sh puts them
 # in <main .git folder>/privacy), so a checkout of an older commit cannot remove or weaken them.
-# Rules: privacy-rules next to this script (generic, tracked), and <git dir>/privacy-local: this
+# Rules: plugin/privacy-rules (generic, tracked; gh-board reads it too; the installed copy sits
+# next to this script), each "name regex", and <git dir>/privacy-local: this
 # machine's real names (host, users, logins, addresses), one fixed string per line, matched in
 # any case where no letter or digit touches it (so `_` and `-` count as edges). It sits in the
 # main .git folder (shared by linked worktrees), so it can never be committed.
@@ -20,8 +21,8 @@ export GIT_NO_REPLACE_OBJECTS=1
 # The repo: the one this script sits in (tools/), or for the installed copy the one git runs
 # the hook in. The user's git config must not hide anything from the commands below.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-RULES=$HERE/privacy-rules
-if [ "${HERE##*/}" = tools ]; then REPO="$(cd "$HERE/.." && pwd)"; else REPO="$(git rev-parse --show-toplevel)" || exit 2; fi
+if [ "${HERE##*/}" = tools ]; then REPO="$(cd "$HERE/.." && pwd)"; RULES=$REPO/plugin/privacy-rules
+else REPO="$(git rev-parse --show-toplevel)" || exit 2; RULES=$HERE/privacy-rules; fi
 cd "$REPO" || exit 2
 git() { command git -c diff.noprefix=false -c diff.mnemonicPrefix=false \
 	-c diff.relative=false -c log.showSignature=false "$@"; }
@@ -29,12 +30,15 @@ LOCAL="$(git rev-parse --path-format=absolute --git-common-dir)/privacy-local" |
 tmp=$(mktemp -d) || exit 2
 trap 'rm -rf "$tmp"' EXIT
 
-# All generic rules as one regex: grep -P takes a single pattern. The test containers' users
+# All generic rules as one regex (each line's name dropped): grep -P takes a single pattern. A
+# line without a name is a broken rules file: stop. The test containers' users
 # (their names are made up; every tests/sandbox*/Dockerfile) may appear in home paths.
 users=$( { grep -ohE '\bmkuser [a-z0-9]+' tests/*.sh 2>/dev/null | cut -d' ' -f2
 	grep -oE 'useradd [^&;|]* [a-z0-9]+( |$)' tests/sandbox*/Dockerfile 2>/dev/null | awk '{ print $NF }'; } | sort -u | paste -sd'|')
 [ -n "$users" ] || users=fresh
-grep -v -e '^#' -e '^[[:space:]]*$' "$RULES" | sed "s/@TESTUSERS@/$users/; s/.*/(?:&)/" | paste -sd'|' > "$tmp/rule" || exit 2
+grep -v -e '^#' -e '^[[:space:]]*$' "$RULES" > "$tmp/lines" || { echo "privacy: no rules in $RULES" >&2; exit 2; }
+grep -qvE '^[a-z0-9][a-z0-9-]*[[:space:]]+[^[:space:]]' "$tmp/lines" && { echo "privacy: a rule in $RULES has no name" >&2; exit 2; }
+sed -E "s/^[a-z0-9][a-z0-9-]*[[:space:]]+//; s/@TESTUSERS@/$users/g; s/.*/(?:&)/" "$tmp/lines" | paste -sd'|' > "$tmp/rule" || exit 2
 [ -s "$tmp/rule" ] || { echo "privacy: no rules in $RULES" >&2; exit 2; }
 : > "$tmp/local"
 # Each local name as \Q…\E (taken literally), with no letter or digit on either side.
@@ -60,7 +64,7 @@ report() {
 	[ -s "$tmp/hits" ] || return 0
 	echo "privacy: refused, found:" >&2
 	cut -c1-200 "$tmp/hits" | sed 's/\t/: /; s/^/  /' >&2
-	echo "privacy: remove it, or for a false alarm adjust tools/privacy-rules (then tools/install-hooks.sh) or $LOCAL" >&2
+	echo "privacy: remove it, or for a false alarm adjust plugin/privacy-rules (then tools/install-hooks.sh) or $LOCAL" >&2
 	return 1
 }
 

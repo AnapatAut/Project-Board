@@ -9,6 +9,9 @@ unless --override is given (and logged).
    "status": {"field": "PVTSSF_…", "Todo": "…", "In Progress": "…", "Done": "…"},
    "order": "PVTF_…", "id": "PVTF_…"}
 
+Optional: "allow": [{"rule": "email", "text": "the exact text", "reason": "why it may go"}]: hits
+of the privacy scan (privacy.py) a person lets through, each for one rule and one exact text.
+
 ~/.config/gh-board/never.json (optional): a JSON list of Project numbers gh-board must never
 use, e.g. [1, 2]: a config or init for one of them is a safeguard stop.
 """
@@ -33,6 +36,8 @@ _IDS = {
     "option": re.compile(r"^[A-Za-z0-9_-]{1,64}$"),
 }
 KEYS = {"owner", "number", "title", "repo", "project", "status", "order", "id"}
+OPTIONAL_KEYS = {"allow"}
+ALLOW_KEYS = {"rule", "text", "reason"}
 
 
 def config_dir():
@@ -91,8 +96,8 @@ def validate(cfg, where):
 
     if not isinstance(cfg, dict):
         bad("not a JSON object")
-    if set(cfg) != KEYS:
-        missing, extra = KEYS - set(cfg), set(cfg) - KEYS
+    if not KEYS <= set(cfg) <= KEYS | OPTIONAL_KEYS:
+        missing, extra = KEYS - set(cfg), set(cfg) - KEYS - OPTIONAL_KEYS
         bad(("missing " + ", ".join(sorted(missing)) if missing else "")
             + ("; " if missing and extra else "")
             + ("unknown " + ", ".join(sorted(extra)) if extra else ""))
@@ -121,7 +126,26 @@ def validate(cfg, where):
         bad("the three status option ids must differ")
     if cfg["order"] == cfg["id"]:
         bad("order and id must be different fields")
+    if "allow" in cfg:
+        _validate_allow(cfg["allow"], bad)
     return cfg
+
+
+def _validate_allow(allow, bad):
+    """Each entry: one known rule, one exact text (one line), a reason."""
+    from . import privacy
+    if not isinstance(allow, list):
+        bad('allow must be a list of {"rule", "text", "reason"}')
+    known = privacy.rule_names() if allow else set()
+    for i, a in enumerate(allow, 1):
+        if not isinstance(a, dict) or set(a) != ALLOW_KEYS:
+            bad(f'allow entry {i} must have exactly "rule", "text", "reason"')
+        if not isinstance(a["rule"], str) or a["rule"] not in known:
+            bad(f"allow entry {i}: rule must be one of: {', '.join(sorted(known))}")
+        for k, most in (("text", 300), ("reason", 500)):
+            v = a[k]
+            if not isinstance(v, str) or not v.strip() or len(v) > most or "\n" in v or "\r" in v:
+                bad(f"allow entry {i}: {k} must be one line of 1 to {most} characters")
 
 
 def load(board):

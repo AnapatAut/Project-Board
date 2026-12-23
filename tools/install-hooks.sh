@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install the privacy hooks for this clone and its linked worktrees: pre-commit, commit-msg and
 # pre-push in git's own hooks folder (<main .git folder>/hooks: it moves with the clone and
-# linked worktrees share it), and copies of tools/privacy-check.sh and tools/privacy-rules in
+# linked worktrees share it), and copies of tools/privacy-check.sh and plugin/privacy-rules in
 # <main .git folder>/privacy/. Copies, so a checkout of an older commit (or a branch without
 # these files) cannot remove or weaken them. Run it again after changing any of those files:
 # the hooks warn while the copies differ. It refuses while core.hooksPath is set (git would not
@@ -27,7 +27,7 @@ for h in pre-commit commit-msg pre-push; do
 done
 mkdir -p "$D" "$G/hooks"
 install -m 755 tools/privacy-check.sh "$D/"
-install -m 644 tools/privacy-rules "$D/"
+install -m 644 plugin/privacy-rules "$D/"
 install -m 755 .githooks/pre-commit .githooks/commit-msg .githooks/pre-push "$G/hooks/"
 echo "privacy hooks installed in $G/hooks (checker and rules in $D)"
 [ -f "$G/privacy-local" ] || echo "note: put this machine's real names in $G/privacy-local, one per line"

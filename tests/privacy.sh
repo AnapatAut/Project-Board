@@ -16,8 +16,9 @@ export GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=1+t@users.noreply.github.com
 
 # A repo with the checker, its rules, the hooks and a test that makes the user "fresh".
 newrepo() {
-	rm -rf "$T/r"; mkdir -p "$T/r/tools" "$T/r/tests/sandbox"
-	cp "$REPO/tools/privacy-check.sh" "$REPO/tools/privacy-rules" "$REPO/tools/install-hooks.sh" "$T/r/tools/"
+	rm -rf "$T/r"; mkdir -p "$T/r/tools" "$T/r/plugin" "$T/r/tests/sandbox"
+	cp "$REPO/tools/privacy-check.sh" "$REPO/tools/install-hooks.sh" "$T/r/tools/"
+	cp "$REPO/plugin/privacy-rules" "$T/r/plugin/"
 	cp -r "$REPO/.githooks" "$T/r/"
 	echo 'mkuser fresh 2001' > "$T/r/tests/a.sh"; : > "$T/r/tests/sandbox/Dockerfile"
 	git -C "$T/r" init -q -b main && git -C "$T/r" add -A && git -C "$T/r" commit -qm init
@@ -232,11 +233,13 @@ newrepo; ln -s "${H}me/alice/gone" "$T/r/l"; git -C "$T/r" add l
 chk --tree && bad "tree: a dangling symlink's target missed" || ok "tree: a dangling symlink's target caught"
 newrepo; git -C "$T/r" worktree add -q "$T/wt" -b wt 2>/dev/null; printf 'host zorblax\n' > "$T/wt/f.txt"; git -C "$T/wt" add f.txt
 (cd "$T/wt" && tools/privacy-check.sh --staged 2>/dev/null) && bad "staged: the local file not found in a linked worktree" || ok "staged: the local file found in a linked worktree"
-newrepo; printf '(unclosed\n' >> "$T/r/tools/privacy-rules"; printf 'x\n' > "$T/r/f.txt"; git -C "$T/r" add f.txt
+newrepo; printf 'broken (unclosed\n' >> "$T/r/plugin/privacy-rules"; printf 'x\n' > "$T/r/f.txt"; git -C "$T/r" add f.txt
 chk --staged; [ $? = 2 ] && ok "a broken rule stops the check (exit 2), never passes" || bad "a broken rule lets the check pass"
+newrepo; printf '\\bzorblax\n' >> "$T/r/plugin/privacy-rules"; printf 'x\n' > "$T/r/f.txt"; git -C "$T/r" add f.txt
+chk --staged; [ $? = 2 ] && ok "a rule without a name stops the check (exit 2)" || bad "a rule without a name is not refused"
 
 # PRIVACY_MUTANTS=1: break the checker or a hook one way at a time, in a copy; each must make
-# this test fail (its run stops at its first FAIL). About 2½ min (42 mutants). As in
+# this test fail (its run stops at its first FAIL). About 2½ min (44 mutants). As in
 # tests/mutate.sh: the old text must be found exactly once in its file, a ⏎ stands for a newline,
 # and a line given twice fails.
 if [ "${PRIVACY_MUTANTS:-}" = 1 ]; then
@@ -252,6 +255,7 @@ if [ "${PRIVACY_MUTANTS:-}" = 1 ]; then
 		old=${old//⏎/$'\n'}; new=${new//⏎/$'\n'}
 		d=$(mktemp -d -p "$T") || exit 2
 		cp -r "$REPO/tools" "$REPO/tests" "$REPO/.githooks" "$d/"
+		mkdir "$d/plugin" && cp "$REPO/plugin/privacy-rules" "$d/plugin/"
 		body=$(<"$d/$f") n=0
 		[ -z "$old" ] || { left=${body//"$old"}; n=$(( (${#body} - ${#left}) / ${#old} )); }
 		[ "$n" = 1 ] || { bad "$name" "does not apply: the old text is in $f $n times, not once"; rm -rf "$d"; continue; }
@@ -260,7 +264,7 @@ if [ "${PRIVACY_MUTANTS:-}" = 1 ]; then
 		grep -q '^  FAIL  ' <<<"$out" && ok "$name" || bad "$name" "missed: the suite passed with it"
 		rm -rf "$d"
 	done <<'MUTANTS'
-tools/privacy-rules %%% (?<![A-Za-z0-9._%+-])(?![0-9] %%% (?!)(?<![A-Za-z0-9._%+-])(?![0-9]
+plugin/privacy-rules %%% (?<![A-Za-z0-9._%+-])(?![0-9] %%% (?!)(?<![A-Za-z0-9._%+-])(?![0-9]
 tools/privacy-check.sh %%% grep -q . "$tmp/local" && find_hits %%% false && find_hits
 tools/privacy-check.sh %%% s/\\E//g; /^$/d; %%% s/\\E//g;
 tools/privacy-check.sh %%% /^gpgsig(-sha256)? / %%% /^gpgsig/
@@ -293,7 +297,9 @@ tools/privacy-check.sh %%% export GIT_NO_REPLACE_OBJECTS=1 %%% :
 tools/privacy-check.sh %%% n ~ /^[#;] Do not modify or remove the line above\.$/ %%% 1
 tools/privacy-check.sh %%% { g = 0; print c " header\t" $0 } %%% { g = 0 }
 tools/privacy-check.sh %%% grep -Iq '' "$f" %%% grep -Iq . "$f"
-tools/privacy-rules %%% (?<![A-Za-z0-9-])-home- %%% -home-
+plugin/privacy-rules %%% (?<![A-Za-z0-9-])-home- %%% -home-
+tools/privacy-check.sh %%% s/^[a-z0-9][a-z0-9-]*[[:space:]]+//; s/@TESTUSERS@ %%% s/@TESTUSERS@
+tools/privacy-check.sh %%% grep -qvE '^[a-z0-9][a-z0-9-]*[[:space:]]+[^[:space:]]' "$tmp/lines" && %%% false &&
 .githooks/pre-push %%% 	"$check" --text ref "$lref $rref" || rc=1 %%% 	:
 tools/privacy-check.sh %%% git log --root --no-color %%% git log --no-color
 tools/privacy-check.sh %%% git cat-file commit "$c" > "$tmp/obj" %%% : > "$tmp/obj"

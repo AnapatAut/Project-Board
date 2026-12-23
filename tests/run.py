@@ -1394,6 +1394,232 @@ def _(e):
     expect(e.it("PVTI_a3")["values"]["PVTSSF_st"] == ST["In Progress"], "not Done")
 
 
+# ============================== privacy scan ===============================================
+# The planted leaks are put together at run time, so this file does not hold one itself.
+
+NODE = "PVTI" + "_lAHOabcdefghijk1"        # a board node id of the real length
+NODE2 = "PVTI" + "_lAHOzyxwvutsrqp9"
+PNAME = "zorb" + "lax"                     # a made-up private name
+
+
+def names_list(e, where="gh-board", text=None, mode=0o600):
+    """Write a private-names list: where is gh-board, devproc (in HOME) or repo (privacy-local)."""
+    if where == "repo":
+        path = os.path.join(e.work, ".git", "privacy-local")
+    else:
+        d = os.path.join(e.home, ".config", where)
+        os.makedirs(d, exist_ok=True)
+        path = os.path.join(d, "private-names")
+    with open(path, "w") as f:
+        f.write(PNAME + "\n" if text is None else text)
+    os.chmod(path, mode)
+    return path
+
+
+def refused_privately(r, *wants, planted=(NODE, NODE2, PNAME)):
+    """Exit 1, the privacy refusal, each wanted place/rule shown, and no planted text anywhere."""
+    expect_code(r, 1)
+    expect("privacy: refused, nothing sent" in r[2], r[2])
+    for w in wants:
+        expect(w in r[2], f"{w!r} not in: {r[2]}")
+    both = (r[1] + r[2]).lower()
+    for p in planted:
+        expect(p.lower() not in both, f"the planted text is shown: {r[2]}")
+
+
+@test("privacy: add: a node id or private name in the title, body file, stdin body or Owner "
+      "--note: refused (exit 1), no gh call, rule and place shown, never the text")
+def _(e):
+    names_list(e)
+    f = e.file("b", "Line one.\nsee " + PNAME.capitalize() + " here" + LINKS)
+    clean = e.file("c", "Clean." + LINKS)
+    cases = [
+        (["add", "--title", f"fix {NODE}", "--body-file", clean], None,
+         ["title, column 5 (21 characters): rule board-node-id"]),
+        (["add", "--title", "t", "--body-file", f], None,
+         ["body line 2, column 5 (7 characters): rule private-name"]),
+        (["add", "--title", "t", "--body-file", "-"], f"a\nb\n{NODE}\n" + LINKS,
+         ["body line 3, column 1 (21 characters): rule board-node-id"]),
+        (["add", "--title", "t", "--body-file", clean, "--status", "In Progress", "--as", "me",
+          "--note", f"on {PNAME}"], None, ["--note, column 4 (7 characters): rule private-name"]),
+    ]
+    for args, stdin, wants in cases:
+        r = e.run(*args, stdin=stdin)
+        refused_privately(r, *wants)
+        expect(e.calls() == [], f"{args}: no gh call: {e.calls()}")
+    expect_code(e.run("add", "--title", "t", "--body-file", clean), 0, "clean:")
+    expect(len(e.writes()) >= 1, "a clean add writes as before")
+
+
+@test("privacy: note (file, stdin), done --note-file, done --not-needed, status/owner --note: "
+      "a planted hit refused (exit 1), nothing written")
+def _(e):
+    names_list(e)
+    before = {i["id"]: copy.deepcopy(i) for i in e.proj()["items"]}
+    n = e.file("n", f"Closed.\nSee {NODE}.\n")
+    cases = [
+        (["note", "4", "--body-file", n, "--as", "me"], None, "note line 2, column 5"),
+        (["note", "4", "--body-file", "-", "--as", "me"], f"x {PNAME}\n", "note line 1, column 3"),
+        (["done", "4", "--note-file", n, "--as", "me"], None, "note line 2, column 5"),
+        (["done", "4", "--not-needed", f"dup of {PNAME}"], None, "--not-needed, column 8"),
+        (["status", "4", "In Progress", "--as", "me", "--note", PNAME], None, "--note, column 1"),
+        (["owner", "3", "--hand-to", "x", "--as", "s-one", "--note", f"for {NODE}"], None,
+         "--note, column 5"),
+    ]
+    for args, stdin, want in cases:
+        refused_privately(e.run(*args, stdin=stdin), want)
+        expect(e.writes() == [], f"{args}: nothing written")
+    expect({i["id"]: i for i in e.proj()["items"]} == before, "the board is as it was")
+    expect_code(e.run("note", "4", "--body-file", e.file("ok", "Clean note.\n"), "--as", "me"), 0,
+                "clean note:")
+
+
+@test("privacy: edit: a new or changed line with a hit refused (its line shown); a hit already "
+      "on the board in a kept line lets an edit of another line through")
+def _(e):
+    names_list(e)
+    st = standard()
+    st["projects"][0]["items"][3]["draft"]["body"] = f"Old {NODE} line.\nKeep." + LINKS
+    e.set(st)
+    cur = body(e, "PVTI_a4")
+    r = e.run("edit", "4", "--body-file", e.file("b", cur.replace("Keep.", "Kept.")),
+              "--since", _sha(cur))
+    expect_code(r, 0, "a kept old hit:")
+    cur = body(e, "PVTI_a4")
+    w = len(e.writes())
+    r = e.run("edit", "4", "--body-file", e.file("c", cur.replace("Kept.", f"Kept.\nnew {PNAME}")),
+              "--since", _sha(cur))
+    refused_privately(r, "body line 3, column 5 (7 characters): rule private-name")
+    r = e.run("edit", "4", "--body-file", e.file("d", cur.replace("Kept.", f"Kept {NODE2}.")),
+              "--since", _sha(cur))
+    refused_privately(r, "body line 2, column 6 (21 characters): rule board-node-id")
+    expect(len(e.writes()) == w and body(e, "PVTI_a4") == cur, "nothing written")
+
+
+@test("privacy: gh-board's own lines are not scanned: the Owner line's machine on a private "
+      "list stops no note, status or add")
+def _(e):
+    names_list(e, text="box1\nbox9\n")
+    expect_code(e.run("note", "3", "--body-file", e.file("n", "Progress.\n"), "--as", "s-one"), 0,
+                "note on an item owned on box1:")
+    expect_code(e.run("status", "4", "In Progress", "--as", "me", "--machine", "box9"), 0, "status:")
+    expect("(box9" in body(e, "PVTI_a4"), "the Owner line has the machine")
+    expect_code(e.run("add", "--title", "t", "--body-file", e.file("b", "B." + LINKS), "--status",
+                      "In Progress", "--as", "me", "--machine", "box9"), 0, "add:")
+
+
+@test("privacy: each list is read (~/.config/gh-board, ~/.config/devproc, the repo's "
+      "privacy-local), in any case, only where no letter or digit touches the name")
+def _(e):
+    for where in ("gh-board", "devproc", "repo"):
+        p = names_list(e, where)
+        r = e.run("note", "4", "--body-file", e.file("n", f"on {PNAME.upper()}\n"), "--as", "me")
+        refused_privately(r, "rule private-name")
+        os.remove(p)
+    names_list(e, text=f"#{PNAME}y\n\n  {PNAME}  \n")      # a comment line, a blank, spaces
+    for text in (PNAME + "y", "x" + PNAME, PNAME + "9", PNAME + "x", f"#{PNAME}y"):
+        expect_code(e.run("note", "4", "--body-file", e.file("n", text + "\n"), "--as", "me"), 0,
+                    f"{text}:")
+    for text in (f"a_{PNAME}-b", f"({PNAME})", f"{PNAME}.com"):
+        refused_privately(e.run("note", "4", "--body-file", e.file("n", text + "\n"), "--as", "me"),
+                          "rule private-name")
+
+
+@test("privacy: a list that others can write, or a link: exit 2, nothing sent")
+def _(e):
+    p = names_list(e, mode=0o666)
+    r = e.run("note", "4", "--body-file", e.file("n", "x\n"), "--as", "me")
+    expect_code(r, 2)
+    expect("chmod 600" in r[2], r[2])
+    os.remove(p)
+    real = e.file("real", PNAME + "\n")
+    os.chmod(real, 0o600)
+    os.symlink(real, p)
+    r = e.run("note", "4", "--body-file", e.file("n", "x\n"), "--as", "me")
+    expect_code(r, 2)
+    expect("link" in r[2], r[2])
+    expect(e.writes() == [], "nothing written")
+
+
+@test("privacy: allow: a person's entry lets one rule's exact text through; another text, "
+      "another case, or --override does not; a malformed entry is a config error (exit 2)")
+def _(e):
+    names_list(e)
+    cap = PNAME.capitalize()
+    e.write_cfg("t", dict(CFG, allow=[
+        {"rule": "board-node-id", "text": NODE, "reason": "a test"},
+        {"rule": "private-name", "text": cap, "reason": "a test"},
+        {"rule": "email", "text": NODE2, "reason": "another rule's text"}]))
+    expect_code(e.run("note", "4", "--body-file", e.file("n", f"{NODE} and {cap}\n"), "--as", "me"),
+                0, "allowed:")
+    w = len(e.writes())
+    for text in (NODE2, PNAME):
+        refused_privately(e.run("note", "4", "--body-file", e.file("n", text + "\n"), "--as", "me"),
+                          planted=())
+    refused_privately(e.run("note", "4", "--body-file", e.file("n", NODE2 + "\n"), "--as", "me",
+                            "--override"), planted=())
+    expect(len(e.writes()) == w, "nothing more written")
+    good = {"rule": "email", "text": "x", "reason": "y"}
+    for bad in ({"rule": "email", "text": "x"}, dict(good, rule="nope"), dict(good, extra=1),
+                dict(good, text="a\nb"), dict(good, reason=" "), "not a list", [good, "x"]):
+        e.write_cfg("t", dict(CFG, allow=bad if not isinstance(bad, dict) else [bad]))
+        r = e.run("list")
+        expect_code(r, 2, f"{bad!r}:")
+        expect("allow" in r[2], r[2])
+
+
+@test("privacy: the shared rules catch each kind of leak in gh-board too, and let the allowed "
+      "forms through")
+def _(e):
+    H, U, A, M, E, N = "/ho", "/Us", "claude.", "-", "@", ".ts"
+    leaks = [("home-path", f"cd {H}me/alice/src"), ("macos-home-path", f"{U}ers/alice/x"),
+             ("claude-session-link", f"https://{A}ai/code/x"),
+             ("claude-session-id", "id session_0" + "abcdefghij"),
+             ("session-trailer", "Claude-Ses" + "sion: x"),
+             ("uuid", f"3f2b9c1a{M}4d5e-4f60-8a7b-1c2d3e4f5a6b"), ("email", f"alice{E}example.com"),
+             ("tailscale-name", f"box.tail1234{N}.net"), ("tailnet-address", "ping 100." + "101.2.3"),
+             ("github-token", "gh" + "p_abcdefghijklmnopqrstuvwxyz0123456789"),
+             ("private-key", "-----BEGIN OPENSSH " + "PRIVATE KEY-----"),
+             ("board-node-id", "draft DI" + "_lAHOabcdefghijk1")]
+    for rule, text in leaks:
+        r = e.run("note", "4", "--body-file", e.file("n", text + "\n"), "--as", "me")
+        refused_privately(r, f"rule {rule}", planted=())
+        expect(text not in r[1] + r[2], f"{rule}: the text is shown")
+    allowed = [f"{H}me/$u/x", f"63034620+AnapatAut{E}users.noreply.github.com",
+               f"noreply{E}anthropic.com", "77777777-7777-4777-8777-777777777777", "100.63.1.1",
+               "short fake ids PVT" + "_test1 PVTI" + "_t42"]
+    expect_code(e.run("note", "4", "--body-file", e.file("n", "\n".join(allowed) + "\n"), "--as",
+                      "me"), 0, "allowed forms:")
+    expect(e.writes(), "written")
+
+
+@test("privacy: the rules file: every rule named once and compiling; a broken, unnamed, "
+      "duplicate or empty rules file, or none, stops the write (ConfigError)")
+def _(e):
+    code = ("import sys, tempfile; sys.path.insert(0, %r)\n"
+            "from pathlib import Path\n"
+            "from ghboard import privacy\n"
+            "from ghboard.errors import ConfigError\n"
+            "names = [n for n, _ in privacy.load_rules()]\n"
+            "out = [str(len(names) == len(set(names)) and len(names) >= 20)]\n"
+            "d = tempfile.mkdtemp()\n"
+            "for text in ('good x\\nbroken (unclosed\\n', 'good x\\n\\\\bzorb\\n', 'a x\\na y\\n',\n"
+            "             '# only\\n', None):\n"
+            "    p = Path(d) / 'r'\n"
+            "    if text is None:\n"
+            "        p = Path(d) / 'missing'\n"
+            "    else:\n"
+            "        p.write_text(text)\n"
+            "    privacy.RULES_FILE = p\n"
+            "    try:\n"
+            "        privacy.load_rules(); out.append('passed')\n"
+            "    except ConfigError:\n"
+            "        out.append('stop')\n"
+            "print(' '.join(out))\n") % PLUGIN
+    p = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True)
+    expect(p.stdout.strip() == "True stop stop stop stop stop", p.stdout + p.stderr)
+
+
 # ============================== check ======================================================
 
 @test("check: a clean board: exit 0, no write")

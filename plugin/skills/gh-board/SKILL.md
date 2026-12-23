@@ -23,6 +23,11 @@ Never use `--override`: it is for a person, never a session.
 - A body ends with a `Links:` line (e.g. `Links: docs/X.md, <commit>`) and is at most 65,000
   characters.
 - Refer to items as "item N", never "#N" (that links a GitHub issue).
+- Before a write, gh-board scans your text for private things: machine and user names, session
+  ids and links, emails, tokens, board node ids (`PVTI_…`). On a hit it refuses (exit 1,
+  `privacy: refused, nothing sent`) and shows the rule and the line, never the text. Remove that
+  text and run it again. Only a person can let a false alarm through (`"allow"` in the board's
+  config); never edit the config or the lists yourself, and never reword a hit to slip past.
 - `--as NAME` is your **exact** session name (the /rename name, e.g. `proj-1234`), never a short
   form: other sessions read the Owner line to know who owns an item.
 
