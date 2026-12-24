@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.5.0
+
+- Organizations' boards: `gh-board init BOARD --number N --org ORG` binds a repo to an
+  organization's Project. The config gets `"org"`; `"owner"` stays the gh login. Existing
+  configs keep working unchanged.
+- One read path for every board: `repositoryOwner(login)`. Each answer is checked: the gh
+  login, the owner's kind (user or organization) and login, the Project's own owner, then the
+  checks as before. A wrong kind or login is a stop (exit 3). A "no such Project" answer names
+  the gh login when it is not the config's.
+- Never list: also `"Owner/N"` entries. A plain number is a Project of the logged-in user and
+  never names an organization's.
+- On an organization's board gh-board also scans its own lines (the Owner line it writes, a
+  note's header): every member sees them. A private machine name refuses the write; pass
+  `--machine`.
+- Guard: on an organization's board, `gh project` reads need `--owner ORG` (`@me` is refused).
+
 ## 0.4.0
 
 - A session reads only its own repo's board. The guard (in a folder where gh-board is

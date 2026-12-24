@@ -3,7 +3,8 @@ typed on the terminal (/dev/tty), not from a pipe. This stops a session from wri
 by accident; it does not stop one that sets out to (it could fake a terminal, or write the file
 by hand): the never list, the project check and the repo scope still apply to every command.
 
-It only reads GitHub. It refuses a public Project, one on the never list, a config that already
+It only reads GitHub. --org ORG: the board is that organization's Project (else one of the
+logged-in user's). It refuses a public Project, one on the never list, a config that already
 exists, a Project that is not linked to the repo on GitHub (so a repo is never bound to another
 repo's board), and a Project whose fields are not exactly: Status (single select with the
 options Todo, In Progress, Done), ID (number), Order (number).
@@ -14,21 +15,26 @@ import os
 
 from . import config, gh
 from .terminal import confirm
-from .board import PUBLIC_STOP, link_problem
+from .board import PUBLIC_STOP, WHO_READ, link_problem, owner_problem
 from .errors import ConfigError, GhError, Refused, SafeguardStop, UsageError
 
-INIT_READ = """query InitRead($number:Int!){viewer{login projectV2(number:$number){
- id number title public closed repositories(first:100){totalCount nodes{nameWithOwner}}
+INIT_READ = """query InitRead($owner:String!,$number:Int!){viewer{login}
+ board: repositoryOwner(login:$owner){__typename login ... on ProjectV2Owner{projectV2(number:$number){
+ id number title public closed owner{__typename ... on User{login} ... on Organization{login}}
+ repositories(first:100){totalCount nodes{nameWithOwner}}
  fields(first:50){pageInfo{hasNextPage} nodes{__typename
   ... on ProjectV2Field{id name dataType}
-  ... on ProjectV2SingleSelectField{id name dataType options{id name}}}}}}}"""
+  ... on ProjectV2SingleSelectField{id name dataType options{id name}}}}}}}}"""
 
 
-def build(board, number, repo):
+def build(board, number, repo, org=None):
     if not config.BOARD_NAME.match(board or ""):
         raise UsageError(f"bad board name {board!r}: lowercase letters, digits and -")
-    if number in config.never_numbers():
-        raise SafeguardStop(f"STOP: Project {number} is on the never list")
+    if org is not None and not config._LOGIN.match(org):
+        raise UsageError(f"bad --org {org!r}: an organization's login")
+    if config.on_never_list(number, org):
+        whose = f"{org}'s " if org else ""
+        raise SafeguardStop(f"STOP: {whose}Project {number} is on the never list")
     path = config.config_dir() / f"{board}.json"
     if os.path.lexists(path):
         raise Refused(f"{path} exists: gh-board init never overwrites a config")
@@ -36,16 +42,33 @@ def build(board, number, repo):
         repo = config.folder_repo()
         if repo is None:
             raise UsageError("this folder has no github.com origin: give --repo Owner/Name")
+    login = (gh.read(WHO_READ, {}).get("viewer") or {}).get("login")
+    if not isinstance(login, str) or not config._LOGIN.match(login):
+        raise SafeguardStop(f"STOP: GitHub gave no login for this gh ({login!r})")
+    if org is None and config.on_never_list(number, None, login):
+        raise SafeguardStop(f"STOP: {login}/{number} is on the never list")
+    kind, who = ("Organization", org) if org else ("User", login)
     try:
-        d = gh.read(INIT_READ, {"number": number})
+        d = gh.read(INIT_READ, {"owner": who, "number": number})
     except GhError as e:
         if e.no_project:
-            raise SafeguardStop(f"STOP: no Project {number} for this login", e.message)
+            raise SafeguardStop(f"STOP: {who} has no Project {number}", e.message)
         raise
     v = d.get("viewer") or {}
-    p = v.get("projectV2")
+    if not isinstance(v.get("login"), str) or v["login"].lower() != login.lower():
+        raise SafeguardStop(f"STOP: gh's login changed during init ({login} -> {v.get('login')!r})")
+    o = d.get("board")
+    if not isinstance(o, dict):
+        raise SafeguardStop(f"STOP: GitHub knows no {kind} {who}")
+    wrong = owner_problem(o, kind, who)
+    if wrong:
+        raise SafeguardStop("STOP: " + wrong)
+    p = o.get("projectV2")
     if not isinstance(p, dict):
-        raise SafeguardStop(f"STOP: {v.get('login')} has no Project {number}")
+        raise SafeguardStop(f"STOP: {who} has no Project {number}")
+    wrong = owner_problem(p.get("owner"), kind, who, f"Project {number}")
+    if wrong:
+        raise SafeguardStop("STOP: " + wrong)
     if p.get("public") is not False:
         raise SafeguardStop(PUBLIC_STOP)
     if p.get("number") != number:
@@ -75,12 +98,14 @@ def build(board, number, repo):
         raise Refused("Status must have exactly the options Todo, In Progress, Done; it has: "
                       + ", ".join(sorted(map(str, opts))))
     cfg = {
-        "owner": v.get("login"), "number": number, "title": p.get("title"), "repo": repo,
+        "owner": login, "number": number, "title": p.get("title"), "repo": repo,
         "project": p.get("id"),
         "status": {"field": st.get("id"), "Todo": opts["Todo"],
                    "In Progress": opts["In Progress"], "Done": opts["Done"]},
         "order": one("Order", "NUMBER").get("id"), "id": one("ID", "NUMBER").get("id"),
     }
+    if org:
+        cfg["org"] = o.get("login")
     config.validate(cfg, board)
     return path, cfg
 
@@ -95,8 +120,8 @@ def write(path, cfg):
         f.write(json.dumps(cfg, indent=2) + "\n")
 
 
-def cmd_init(board, number, repo, print_only):
-    path, cfg = build(board, number, repo)
+def cmd_init(board, number, repo, print_only, org=None):
+    path, cfg = build(board, number, repo, org)
     text = json.dumps(cfg, indent=2)
     print(f"config for board {board}: {path}\n{text}", flush=True)
     if print_only:

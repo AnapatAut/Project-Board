@@ -234,6 +234,18 @@ def _machine(machine):
     return machine or socket.gethostname().split(".")[0]
 
 
+def _owner_line(ctx, name, machine, note):
+    """The Owner line gh-board will write (UsageError if malformed). On an organization's board
+    every member sees it: it is scanned like the caller's text (a private machine refuses)."""
+    try:
+        line = rules.owner_line(name, _machine(machine), note)
+    except ValueError as e:
+        raise UsageError(str(e))
+    if ctx.cfg.get("org"):
+        privacy.check(ctx, [("Owner line", privacy.one_line(line))], hint=privacy.OWN_HINT)
+    return line
+
+
 def _read_body_file(path):
     try:
         if path == "-":
@@ -278,10 +290,7 @@ def cmd_add(ctx, title, body_file, status, order, machine, note):
     if status == "In Progress":
         if not ctx.as_name:
             raise UsageError("an In Progress item needs its owner: give --as NAME")
-        try:
-            body = rules.with_owner(body, rules.owner_line(ctx.as_name, _machine(machine), note))
-        except ValueError as e:
-            raise UsageError(str(e))
+        body = rules.with_owner(body, _owner_line(ctx, ctx.as_name, machine, note))
     try:
         body = rules.check_body(body)
     except ValueError as e:
@@ -395,19 +404,18 @@ def cmd_status(ctx, ref, status, machine, note):
     if status not in STATUSES:
         raise UsageError(f"status is one of: {', '.join(STATUSES)}")
     privacy.check(ctx, [("--note", privacy.one_line(note))])
+    line = None
+    if status == "In Progress":
+        if not ctx.as_name:
+            raise UsageError("In Progress needs its owner: give --as NAME")
+        line = _owner_line(ctx, ctx.as_name, machine, note)   # checked before any read
     b = ctx.board
     with BoardLock(b.name):
         it = _fresh(ctx, ref)
         state, name = rules.owner_of(it.body or "")
         changes = {}
         if status == "In Progress":
-            if not ctx.as_name:
-                raise UsageError("In Progress needs its owner: give --as NAME")
             if not (state == "ok" and name == ctx.as_name):
-                try:
-                    line = rules.owner_line(ctx.as_name, _machine(machine), note)
-                except ValueError as e:
-                    raise UsageError(str(e))
                 changes["body"] = rules.with_owner(it.body or "", line)
         elif state != "none":   # Todo: the owner stops
             changes["body"] = rules.strip_owner(it.body)
@@ -446,6 +454,8 @@ def cmd_owner(ctx, ref, set_name, clear, hand_to, machine, note):
         if n is not None and not rules.NAME.match(n):
             raise UsageError(f"bad session name {n!r}")
     privacy.check(ctx, [("--note", privacy.one_line(note))])
+    to = set_name if set_name is not None else hand_to
+    line = _owner_line(ctx, to, machine, note) if to is not None else None   # before any read
     with BoardLock(b.name):
         it = _fresh(ctx, ref)
         state, name = rules.owner_of(it.body or "")
@@ -477,10 +487,7 @@ def cmd_owner(ctx, ref, set_name, clear, hand_to, machine, note):
         if new_owner is None:
             body = rules.strip_owner(it.body)
         else:
-            try:
-                body = rules.with_owner(it.body or "", rules.owner_line(new_owner, _machine(machine), note))
-            except ValueError as e:
-                raise UsageError(str(e))
+            body = rules.with_owner(it.body or "", line)
         now = guarded_write(ctx, it, {"body": body}, "owner " + (new_owner or "clear"))
     out(f"{label(now)}: " + (f"owner session {new_owner}" if new_owner else "Owner line removed"))
     return 0
@@ -500,6 +507,10 @@ def _read_note(ctx, path):
     except ValueError as e:
         raise Refused(f"note not written: {e}")
     privacy.check(ctx, [("note", text)])
+    if ctx.cfg.get("org"):   # the team sees the note's header (with this session's name) too
+        privacy.check(ctx, [("note header", privacy.one_line(f"Note {_today()} (session "
+                                                              f"{ctx.as_name}):"))],
+                      hint=privacy.OWN_HINT)
     return note
 
 

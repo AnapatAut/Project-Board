@@ -261,7 +261,8 @@ def _(e):
            json.dumps(CFG)[:-1] + ', "owner": "x"}', dict(CFG, project="PVTI_x"),
            dict(CFG, order="PVTF_id"), dict(CFG, status=dict(CFG["status"], Done="o_todo")),
            dict(CFG, number=0), dict(CFG, number="3"), dict(CFG, repo="no-slash"),
-           dict(CFG, status={k: v for k, v in CFG["status"].items() if k != "Done"})]
+           dict(CFG, status={k: v for k, v in CFG["status"].items() if k != "Done"}),
+           dict(CFG, org=""), dict(CFG, org="bad_login"), dict(CFG, org=7), dict(CFG, org="a/b")]
     for i, c in enumerate(bad):
         e.write_cfg("t", c)
         r = e.run("list", "--board", "t")
@@ -385,7 +386,9 @@ def _(e):
         expect_code(r, 3, f"{args}:")
         expect("has no Project 3" in r[2], r[2])
     expect(e.writes() == [], "no write")
-    expect(len(e.calls()) == 3, f"{len(e.calls())} calls: not retried")
+    reads = [c for c in e.calls() if c["op"] != "Who"]
+    expect(len(reads) == 3, f"{len(reads)} board reads: not retried")
+    expect([c["op"] for c in e.calls()].count("Who") == 3, "one login read after each NOT_FOUND")
 
 
 @test("project check: gh logged in as another user: exit 3 (their #3 never read as ours)")
@@ -396,6 +399,15 @@ def _(e):
     r = e.run("list")
     expect_code(r, 3)
     expect("logged in as 'someone'" in r[2], "names the login")
+    # An organization's board is seen by every member: the login check on the answer stops it.
+    st = org_state()
+    st["viewer"] = "someone"
+    org_setup(e, st)
+    for args in (("list",), ("done", "PVTI_a4")):
+        r = e.run(*args)
+        expect_code(r, 3, f"org board {args}:")
+        expect("logged in as 'someone'" in r[2], f"org board: names the login: {r[2]}")
+    expect(e.writes() == [], "no write")
 
 
 @test("project check: a closed Project or no update right: reads ok, writes stop (exit 3)")
@@ -1673,6 +1685,187 @@ def _(e):
     expect(p.stdout.strip() == "True stop stop stop stop stop", p.stdout + p.stderr)
 
 
+# ============================== org boards =================================================
+
+CFG_ORG = dict(CFG, org="acme", repo="acme/app")
+ORG_REPO = "git@github.com:acme/app.git"
+
+
+def org_state():
+    """The test board as Project 3 of the organization acme (linked to acme/app), next to the
+    user's own Project 3 (another board, same number)."""
+    st = standard()
+    st["projects"][0].update(owner="acme", repos=["acme/app"])
+    st["orgs"] = ["acme"]
+    mine = {"id": "PVT_mine3", "number": 3, "title": "Test Board", "owner": "tester",
+            "repos": ["tester/proj"], "fields": FIELDS, "items": [item(800, 1)]}
+    st["projects"].append(mine)
+    return st
+
+
+def org_setup(e, st=None, cfg=CFG_ORG):
+    """Make the test's own folder the org board's (acme/app) and return it."""
+    e.set(st or org_state())
+    e.write_cfg("t", cfg)
+    subprocess.run(["git", "-C", e.work, "remote", "set-url", "origin", ORG_REPO], check=True)
+    return e
+
+
+@test("org board: list, show, add, status, note, done, edit, check on an organization's Project")
+def _(e):
+    org_setup(e)
+    if True:
+        expect_code(e.run("list"), 0, "list:")
+        expect_code(e.run("show", "4"), 0, "show:")
+        r = e.run("add", "--title", "new task", "--body-file", "-", stdin="Do it." + LINKS)
+        expect_code(r, 0, "add:")
+        expect_code(e.run("status", "4", "In Progress", "--as", "s-two", "--machine", "box1"), 0, "status:")
+        note = e.file("n.md", "checked")
+        expect_code(e.run("note", "4", "--body-file", note, "--as", "s-two"), 0, "note:")
+        cur = e.run("show", "5")[1]
+        sha = re.search(r"body-sha256: ([0-9a-f]{64})", cur).group(1)
+        edited = e.file("b.md", "Body of task 5, edited." + LINKS)
+        expect_code(e.run("edit", "5", "--body-file", edited, "--since", sha), 0, "edit:")
+        expect_code(e.run("done", "4", "--as", "s-two"), 0, "done:")
+        expect_code(e.run("check", "--dry-run"), 0, "check:")
+        reads = [c for c in e.calls() if c["op"] in ("BoardRead", "ItemRead")]
+        expect(reads and all(c["variables"]["owner"] == "acme" for c in reads), "every read names acme")
+        expect(e.proj("PVT_mine3")["items"] == [item(800, 1)], "the user's own #3 untouched")
+
+
+@test("org board: an owner of the wrong kind or login is a stop (exit 3), nothing written")
+def _(e):
+    cases = []
+    st = org_state(); st["orgs"] = []          # acme is a user: its private #3 is not visible
+    cases.append((st, CFG_ORG, ORG_REPO, "acme has no Project 3"))
+    st = org_state(); st["projects"][0].update(owner="tester", repos=["acme/app"])
+    st["projects"].pop()                       # the config's org is the user tester
+    cases.append((st, dict(CFG_ORG, org="tester"), ORG_REPO,
+                  "'tester' on GitHub is a User, not the Organization tester"))
+    st = org_state(); st["orgs"] = ["acme", "tester"]       # a user board whose owner is an org
+    st["projects"][0].update(owner="tester", repos=["tester/proj"])
+    st["projects"].pop()
+    cases.append((st, CFG, "git@github.com:tester/proj.git", "is a Organization, not the User tester"))
+    st = org_state(); st["projects"][0]["answer_owner"] = {"__typename": "User", "login": "acme"}
+    cases.append((st, CFG_ORG, ORG_REPO, "Project 3 is owned by User 'acme'"))
+    st = org_state(); st["projects"][0]["answer_owner"] = {"__typename": "Organization", "login": "acme2"}
+    cases.append((st, CFG_ORG, ORG_REPO, "Project 3 is owned by Organization 'acme2'"))
+    st = org_state()
+    cases.append((st, dict(CFG_ORG, org="nope"), ORG_REPO, "GitHub knows no Organization nope"))
+    for st, cfg, url, want in cases:
+        x = Env(st, cfg, url)
+        try:
+            for args in (("list",), ("done", "4"), ("done", "PVTI_a4")):
+                r = x.run(*args)
+                expect_code(r, 3, f"{want} {args}:")
+                expect(want in r[2], f"says {want!r}: {r[2]}")
+            expect(x.writes() == [], "no write")
+            expect(x.guard() == [], f"{x.guard()}")
+        finally:
+            x.close()
+
+
+@test("org board: the never list: \"Org/N\" stops that board; a plain number never names an org's Project")
+def _(e):
+    def never(x, data):
+        path = os.path.join(x.cfgdir, "never.json")
+        with open(path, "w") as f:
+            f.write(json.dumps(data))
+        os.chmod(path, 0o600)
+    org_setup(e)
+    for data, code in (([3], 0), (["acme/3"], 3), (["ACME/3"], 3), (["acme/4", "tester/3"], 0),
+                       ([1, "acme/3"], 3)):
+        never(e, data)
+        r = e.run("list", "--board", "t")
+        expect_code(r, code, f"org board, never {data}:")
+        if code == 3:
+            expect("acme's Project 3" in r[2] and "never list" in r[2], r[2])
+    for data in (["acme"], ["acme/0"], ["a/b/3"], [3.0], [True], ["acme/x"], {"acme": 3}, [-1]):
+        never(e, data)
+        expect_code(e.run("list", "--board", "t"), 2, f"bad never list {data}:")
+    os.remove(os.path.join(e.cfgdir, "never.json"))
+    x = Env()
+    try:
+        for data, code in ((["tester/3"], 3), (["Tester/3"], 3), (["acme/3"], 0), ([3], 3)):
+            never(x, data)
+            expect_code(x.run("list", "--board", "t"), code, f"user board, never {data}:")
+    finally:
+        x.close()
+
+
+@test("org board: init --org reads the org's Project; unlinked, unknown or a user: refused")
+def _(e):
+    org_setup(e)
+    os.remove(os.path.join(e.cfgdir, "t.json"))
+    if True:
+        r = e.run("init", "t", "--number", "3", "--org", "acme", "--print")
+        expect_code(r, 0, "init --org:")
+        shown = json.loads(r[1].split("\n", 1)[1])
+        expect(shown == CFG_ORG, f"{shown}")
+        code, out = _run_tty(e, ["init", "t", "--number", "3", "--org", "ACME"], b"y\n")
+        expect(code == 0, f"written: {code} {out}")
+        expect(json.load(open(os.path.join(e.cfgdir, "t.json")))["org"] == "acme", "the org's own login")
+        expect_code(e.run("list"), 0, "the new config works:")
+        os.remove(os.path.join(e.cfgdir, "t.json"))
+        r = e.run("init", "t", "--number", "3", "--print")    # no --org: the user's own #3
+        expect_code(r, 1, "no --org in the org's repo (the user's #3 is another repo's):")
+        expect("not linked to repo acme/app" in r[2], r[2])
+        expect_code(e.run("init", "t", "--number", "3", "--org", "tester", "--print"), 3, "--org a user:")
+        st = org_state(); st["projects"].pop()
+        st["projects"][0].update(owner="tester", repos=["acme/app"],
+                                 answer_owner={"__typename": "Organization", "login": "tester"})
+        e.set(st)
+        r = e.run("init", "t", "--number", "3", "--org", "tester", "--print")
+        expect(r[0] == 3 and "is a User, not the Organization tester" in r[2],
+               f"the owner itself is checked, not only the Project's owner: {r}")
+        e.set(org_state())
+        r = e.run("init", "t", "--number", "3", "--org", "nope", "--print")
+        expect(r[0] == 3 and "knows no Organization nope" in r[2], f"unknown org: {r}")
+        expect_code(e.run("init", "t", "--number", "9", "--org", "acme", "--print"), 3, "no such org Project:")
+        expect_code(e.run("init", "t", "--number", "3", "--org", "bad_login", "--print"), 2, "bad --org:")
+        st = org_state(); st["projects"][0]["repos"] = ["acme/site"]
+        e.set(st)
+        expect_code(e.run("init", "t", "--number", "3", "--org", "acme", "--print"), 1, "unlinked:")
+        path = os.path.join(e.cfgdir, "never.json")
+        with open(path, "w") as f:
+            f.write('["acme/3"]')
+        os.chmod(path, 0o600)
+        before = len(e.calls())
+        expect_code(e.run("init", "t", "--number", "3", "--org", "acme", "--print"), 3, "never:")
+        expect(len(e.calls()) == before, "never list: no gh call")
+        os.remove(path)
+
+
+@test("org board: gh-board's own lines are scanned there (Owner line, note header): a private machine or name refused")
+def _(e):
+    org_setup(e)
+    if True:
+        names_list(e, text=PNAME + "\nbox1\n")
+        for args in (("status", "4", "In Progress", "--as", "s-two", "--machine", "box1"),
+                     ("status", "4", "In Progress", "--as", "s-two", "--machine", "BOX1"),
+                     ("owner", "3", "--hand-to", "s-two", "--as", "s-one", "--machine", "box1"),
+                     ("add", "--title", "t", "--body-file", "-", "--status", "In Progress",
+                      "--as", "s-two", "--machine", "box1")):
+            r = e.run(*args, stdin="x" + LINKS)
+            refused_privately(r, "Owner line, column", "rule private-name", planted=(PNAME, "box1"))
+            expect("every member sees it" in r[2] and "--machine" in r[2], f"the hint: {r[2]}")
+        expect(e.calls() == [], "refused before any gh call")
+        note = e.file("n.md", "fine text")
+        r = e.run("note", "4", "--body-file", note, "--as", PNAME + "-1")
+        refused_privately(r, "note header, column", "rule private-name", planted=(PNAME,))
+        expect(e.writes() == [], "nothing written")
+        expect_code(e.run("status", "4", "In Progress", "--as", "s-two", "--machine", "dev-box"), 0,
+                    "a public machine name:")
+    x = Env()   # a user board: own lines are not scanned (only the caller's text)
+    try:
+        names_list(x, text=PNAME + "\nbox1\n")
+        expect_code(x.run("status", "4", "In Progress", "--as", "s-two", "--machine", "box1"), 0, "user board:")
+        note = x.file("n.md", "fine text")
+        expect_code(x.run("note", "5", "--body-file", note, "--as", PNAME + "-1"), 0, "user board note:")
+    finally:
+        x.close()
+
+
 # ============================== check ======================================================
 
 @test("check: a clean board: exit 0, no write")
@@ -2116,6 +2309,19 @@ def _(e):
                     "git@github.com:tester/other.git"], check=True)
     r = _bash(e, "gh project view 3 --owner @me")
     expect(r and "no board is bound to repo tester/other" in r, f"another repo: {r}")
+
+
+@test("guard: an org board: gh project reads need --owner ORG (not @me, not the user)")
+def _(e):
+    subprocess.run(["git", "-C", e.work, "remote", "set-url", "origin", ORG_REPO], check=True)
+    e.write_cfg("t", CFG_ORG)
+    for cmd in ("gh project view 3 --owner acme", "gh project item-list 3 --owner ACME --format json",
+                "gh project field-list --owner=acme 3"):
+        expect(_bash(e, cmd) is None, f"{cmd!r} should pass: {_bash(e, cmd)}")
+    for cmd in ("gh project view 3 --owner @me", "gh project view 3 --owner tester",
+                "gh project view 4 --owner acme", "gh project item-list 3 --owner acme2"):
+        r = _bash(e, cmd)
+        expect(r and "Project 3 of acme" in r, f"{cmd!r}: {r}")
 
 
 @test("guard: a path into gh-board's configs but this folder's board config is refused")

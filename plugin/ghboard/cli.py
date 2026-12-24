@@ -46,6 +46,7 @@ def parser():
     s.add_argument("board")
     s.add_argument("--number", type=_positive, required=True)
     s.add_argument("--repo", help="Owner/Name (default: this folder's origin)")
+    s.add_argument("--org", help="the organization that owns the Project (default: your own Projects)")
     s.add_argument("--print", dest="print_only", action="store_true", help="only show it")
 
     sub.add_parser("list", parents=[common], help="items by Status, then Order")
@@ -114,7 +115,7 @@ def run(argv):
     if a.cmd is None:
         raise UsageError("give a command: init, list, show, add, status, order, owner, done, note, edit, check")
     if a.cmd == "init":
-        return cmd_init(a.board, a.number, a.repo, a.print_only)
+        return cmd_init(a.board, a.number, a.repo, a.print_only, a.org)
     name, cfg, scope_note = config.pick(a.board, a.override)
     ctx = ops.Ctx(Board(name, cfg), a.as_name, a.override)
     if scope_note:

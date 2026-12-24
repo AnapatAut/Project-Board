@@ -11,6 +11,8 @@ Read and write it only with `gh-board` (on your PATH here; if not, use
 the gh-board guard refuses them. Run gh-board from this repo's folder; elsewhere it stops.
 Read only this folder's board: never another repo's board, its config, or `gh project list`
 (the guard refuses them). Never use `--override`: it is for a person, never a session.
+On an organization's board (its config has `"org"`) every team member sees what you write,
+the Owner line too: if gh-board refuses your machine name, pass `--machine` a public name.
 
 ## Rules
 

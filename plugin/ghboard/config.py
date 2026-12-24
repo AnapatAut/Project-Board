@@ -12,8 +12,12 @@ unless --override is given and a person types "y" on the terminal (logged).
 Optional: "allow": [{"rule": "email", "text": "the exact text", "reason": "why it may go"}]: hits
 of the privacy scan (privacy.py) a person lets through, each for one rule and one exact text.
 
-~/.config/gh-board/never.json (optional): a JSON list of Project numbers gh-board must never
-use, e.g. [1, 2]: a config or init for one of them is a safeguard stop.
+Optional: "org": "OrgLogin": the board is that organization's Project N (owner stays the gh
+login of the person who runs gh-board). Without it the board is a Project of the user "owner".
+
+~/.config/gh-board/never.json (optional): a JSON list of Projects gh-board must never use, e.g.
+[1, 2, "SomeOrg/3"]: a plain number is a Project of the logged-in user, "Owner/N" Project N of
+that user or organization. A config or init for one of them is a safeguard stop.
 """
 
 import json
@@ -37,7 +41,7 @@ _IDS = {
     "option": re.compile(r"^[A-Za-z0-9_-]{1,64}$"),
 }
 KEYS = {"owner", "number", "title", "repo", "project", "status", "order", "id"}
-OPTIONAL_KEYS = {"allow"}
+OPTIONAL_KEYS = {"allow", "org"}
 ALLOW_KEYS = {"rule", "text", "reason"}
 
 
@@ -80,14 +84,41 @@ def read_private_json(path, what):
         raise ConfigError(f"{what} is not valid JSON: {path}: {e}")
 
 
-def never_numbers():
+_NEVER_ENTRY = re.compile(r"^([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/([1-9][0-9]{0,8})$")
+
+
+def never_list():
+    """(numbers, {(owner login lowercased, number)}) from never.json: a plain number is a Project
+    of the logged-in user; "Owner/N" is Project N of that user or organization."""
     path = config_dir() / "never.json"
     if not os.path.lexists(path):
-        return set()
+        return set(), set()
     data = read_private_json(path, "never list")
-    if not isinstance(data, list) or not all(type(n) is int and n > 0 for n in data):
-        raise ConfigError(f"never list must be a JSON list of Project numbers: {path}")
-    return set(data)
+    numbers, pairs = set(), set()
+    if not isinstance(data, list):
+        data = None
+    for n in data or []:
+        m = _NEVER_ENTRY.match(n) if isinstance(n, str) else None
+        if type(n) is int and n > 0:
+            numbers.add(n)
+        elif m:
+            pairs.add((m.group(1).lower(), int(m.group(2))))
+        else:
+            data = None
+            break
+    if data is None:
+        raise ConfigError("never list must be a JSON list of Project numbers (the user's own) "
+                          f"and \"Owner/N\" entries: {path}")
+    return numbers, pairs
+
+
+def on_never_list(number, org=None, owner=None):
+    """Is Project `number` of `org` (an organization) or of the user `owner` on the never list?
+    A plain number there never names an organization's Project."""
+    numbers, pairs = never_list()
+    if org:
+        return (org.lower(), number) in pairs
+    return number in numbers or (owner is not None and (owner.lower(), number) in pairs)
 
 
 def validate(cfg, where):
@@ -104,6 +135,8 @@ def validate(cfg, where):
             + ("unknown " + ", ".join(sorted(extra)) if extra else ""))
     if not isinstance(cfg["owner"], str) or not _LOGIN.match(cfg["owner"]):
         bad("owner must be a GitHub login")
+    if "org" in cfg and (not isinstance(cfg["org"], str) or not _LOGIN.match(cfg["org"])):
+        bad("org must be an organization's login")
     if type(cfg["number"]) is not int or cfg["number"] < 1:
         bad("number must be a positive integer")
     if not isinstance(cfg["title"], str) or not cfg["title"].strip():
@@ -153,9 +186,10 @@ def load(board):
     if not BOARD_NAME.match(board or ""):
         raise ConfigError(f"bad board name {board!r}: lowercase letters, digits and -")
     cfg = validate(read_private_json(config_dir() / f"{board}.json", "config"), board)
-    if cfg["number"] in never_numbers():
-        raise SafeguardStop(f"STOP: board {board} is Project {cfg['number']}, which is on the "
-                            f"never list ({config_dir() / 'never.json'})")
+    if on_never_list(cfg["number"], cfg.get("org"), cfg["owner"]):
+        whose = f"{cfg['org']}'s " if cfg.get("org") else ""
+        raise SafeguardStop(f"STOP: board {board} is {whose}Project {cfg['number']}, which is on "
+                            f"the never list ({config_dir() / 'never.json'})")
     return cfg
 
 

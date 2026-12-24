@@ -2,7 +2,12 @@
 """A fake `gh` for the tests: answers gh-board's GraphQL calls from a JSON board state on disk,
 so no test ever reaches GitHub. Put a link named `gh` to it first on PATH.
 
-  A project's "repos" (a list of "Owner/Name") are the repositories it is linked to.
+  A project's "repos" (a list of "Owner/Name") are the repositories it is linked to. Its
+  "owner" is a login; state["orgs"] lists the logins that are organizations (all others are
+  users). A user's Project is seen only by that user; an organization's by everyone here. A
+  project's "answer_owner" ({"__typename", "login"}) makes GitHub misreport its owner. Boards
+  are read as repositoryOwner(login:$owner){... projectV2(number:$number)}; a query that still
+  reads viewer{projectV2} is a violation.
 
   The state: ../state.json next to the folder of the `gh` link (gh-board passes gh only an
   allowlist of environment variables, so the fake cannot be told by one). It holds projects,
@@ -17,7 +22,7 @@ in the given Project. Anything gh-board must never do (another mutation, a -f/-F
 request not on stdin, GH_DEBUG set) is recorded in state["violations"], which every test checks.
 
 Faults: state["faults"] is a list of {"op": KEY, "nth": N, "mode": M, ...}; KEY is the
-operation name (BoardRead, ItemRead, InitRead) or "Write:<first mutation>"; nth counts that
+operation name (BoardRead, ItemRead, InitRead, Who) or "Write:<first mutation>"; nth counts that
 key's calls from 1 (default: the next call); times: how many calls (default 1). Modes:
   502          HTTP 502, nothing done          502-after   done, then HTTP 502
   timeout      sleeps 60 s (gh-board's timeout kills it)
@@ -116,29 +121,67 @@ def item_node(p, it, fv_first):
     }
 
 
-def project_head(p):
+def owner_node(st, login):
+    """{__typename, login} of a known user or organization (any case), or None."""
+    known = {st["viewer"].lower(): st["viewer"]}
+    for p in projects(st):
+        known.setdefault(p["owner"].lower(), p["owner"])
+    for o in st.get("orgs", []):
+        known.setdefault(o.lower(), o)
+    real = known.get(str(login).lower())
+    if real is None:
+        return None
+    kind = "Organization" if real in st.get("orgs", []) else "User"
+    return {"__typename": kind, "login": real}
+
+
+def project_head(st, p):
     repos = p.get("repos", [])
     return {"id": p["id"], "number": p["number"], "title": p["title"], "public": p.get("public", False),
             "closed": p.get("closed", False), "viewerCanUpdate": p.get("viewerCanUpdate", True),
+            "owner": p.get("answer_owner") or owner_node(st, p["owner"]),
             "repositories": {"totalCount": len(repos),
                              "nodes": [{"nameWithOwner": r} for r in repos[:100]]}}
 
 
-def viewer_project(st, number):
+def owner_project(st, owner, number):
+    """The Project `number` of `owner` that the viewer may see, or None."""
+    o = owner_node(st, owner)
+    if o is None:
+        return None
     for p in projects(st):
-        if p["owner"] == st["viewer"] and p["number"] == number:
+        if p["owner"] == o["login"] and p["number"] == number:
+            if o["__typename"] == "User" and o["login"] != st["viewer"]:
+                return None   # another user's private Project
             return p
     return None
+
+
+def check_path(st, q):
+    if "repositoryOwner(login:$owner)" not in q or re.search(r"viewer\{login\s+projectV2", q):
+        violation(st, "a board read not through repositoryOwner(login:$owner)")
 
 
 # -- operations ----------------------------------------------------------------------------
 
 def no_project(v):
-    return [{"type": "NOT_FOUND", "path": ["viewer", "projectV2"],
+    return [{"type": "NOT_FOUND", "path": ["board", "projectV2"],
              "message": f"Could not resolve to a ProjectV2 with the number {v['number']}."}]
 
 
+def board_answer(st, v, head):
+    """(the "board" part of an answer, errors) for $owner/$number; head(p) builds the project."""
+    o = owner_node(st, v.get("owner", ""))
+    if o is None:
+        return None, None
+    p = owner_project(st, o["login"], v["number"])
+    if p is None:
+        return dict(o, projectV2=None), no_project(v)
+    return dict(o, projectV2=head(p)), None
+
+
 def op_board_read(st, q, v):
+    check_path(st, q)
     m = re.search(r"items\(([^)]*)\)", q)
     args = m.group(1) if m else ""
     first = int(re.search(r"first:(\d+)", args).group(1)) if "first:" in args else 100
@@ -148,26 +191,29 @@ def op_board_read(st, q, v):
         states = [s.strip() for s in m2.group(1).split(",") if s.strip()]
     fv = re.search(r"fieldValues\(first:(\d+)\)", q)
     fv_first = int(fv.group(1)) if fv else 0
-    p = viewer_project(st, v["number"])
-    if p is None:
-        return {"viewer": {"login": st["viewer"], "projectV2": None}}, no_project(v)
-    items = [it for it in p["items"]
-             if ("ARCHIVED" if it.get("archived") else "NOT_ARCHIVED") in states]
-    start = int(v["after"]) if v.get("after") else 0
-    page = items[start:start + first]
-    end = start + len(page)
-    head = project_head(p)
-    head["items"] = {"totalCount": len(items),
-                     "pageInfo": {"hasNextPage": end < len(items), "endCursor": str(end) if page else None},
-                     "nodes": [item_node(p, it, fv_first) for it in page]}
-    return {"viewer": {"login": st["viewer"], "projectV2": head}}, None
+
+    def head(p):
+        items = [it for it in p["items"]
+                 if ("ARCHIVED" if it.get("archived") else "NOT_ARCHIVED") in states]
+        start = int(v["after"]) if v.get("after") else 0
+        page = items[start:start + first]
+        end = start + len(page)
+        h = project_head(st, p)
+        h["items"] = {"totalCount": len(items),
+                      "pageInfo": {"hasNextPage": end < len(items), "endCursor": str(end) if page else None},
+                      "nodes": [item_node(p, it, fv_first) for it in page]}
+        return h
+
+    b, errors = board_answer(st, v, head)
+    return {"viewer": {"login": st["viewer"]}, "board": b}, errors
 
 
 def op_item_read(st, q, v):
-    p = viewer_project(st, v["number"])
+    check_path(st, q)
     fv = re.search(r"fieldValues\(first:(\d+)\)", q)
     fv_first = int(fv.group(1)) if fv else 0
-    errors = [] if p else no_project(v)
+    b, perr = board_answer(st, v, lambda p: project_head(st, p))
+    errors = list(perr or [])
     ip, it = find_item(st, v["item"])
     node = None
     if it is None:
@@ -178,24 +224,30 @@ def op_item_read(st, q, v):
             errors.insert(0, {"type": "NOT_FOUND", "message": f"Could not resolve to a node with the global id of '{v['item']}'"})
     else:
         node = item_node(ip, it, fv_first)
-    return {"viewer": {"login": st["viewer"], "projectV2": project_head(p) if p else None},
-            "node": node}, errors or None
+    return {"viewer": {"login": st["viewer"]}, "board": b, "node": node}, errors or None
 
 
 def op_init_read(st, q, v):
-    p = viewer_project(st, v["number"])
-    if p is None:
-        return {"viewer": {"login": st["viewer"], "projectV2": None}}, no_project(v)
-    head = project_head(p)
-    nodes = []
-    for f in p["fields"]:
-        n = {"__typename": "ProjectV2SingleSelectField" if f["dataType"] == "SINGLE_SELECT" else "ProjectV2Field",
-             "id": f["id"], "name": f["name"], "dataType": f["dataType"]}
-        if f["dataType"] == "SINGLE_SELECT":
-            n["options"] = f["options"]
-        nodes.append(n)
-    head["fields"] = {"pageInfo": {"hasNextPage": False}, "nodes": nodes}
-    return {"viewer": {"login": st["viewer"], "projectV2": head}}, None
+    check_path(st, q)
+
+    def head(p):
+        h = project_head(st, p)
+        nodes = []
+        for f in p["fields"]:
+            n = {"__typename": "ProjectV2SingleSelectField" if f["dataType"] == "SINGLE_SELECT" else "ProjectV2Field",
+                 "id": f["id"], "name": f["name"], "dataType": f["dataType"]}
+            if f["dataType"] == "SINGLE_SELECT":
+                n["options"] = f["options"]
+            nodes.append(n)
+        h["fields"] = {"pageInfo": {"hasNextPage": False}, "nodes": nodes}
+        return h
+
+    b, errors = board_answer(st, v, head)
+    return {"viewer": {"login": st["viewer"]}, "board": b}, errors
+
+
+def op_who(st, q, v):
+    return {"viewer": {"login": st["viewer"]}}, None
 
 
 def mutate(st, name, inp):
@@ -371,6 +423,8 @@ def main():
             data, errors = op_item_read(st, q, v)
         elif opname == "InitRead":
             data, errors = op_init_read(st, q, v)
+        elif opname == "Who":
+            data, errors = op_who(st, q, v)
         elif opname == "Write":
             data, errors = op_write(st, q, v, fault.get("k") if mode == "partial" else None)
         else:

@@ -29,8 +29,9 @@ Python 3 (standard library only), calling `gh api graphql` (gh does the login). 
 
 ## Safeguards (every command; not optional)
 
-1. **Project check** on every answer from GitHub: gh is logged in as the config's owner, and
-   that owner's Project N has the config's id, number and title, is **not public** (a public
+1. **Project check** on every answer from GitHub: gh is logged in as the config's owner; the
+   board's owner (the config's `org`, else that user) is that kind and login, and so is the
+   Project's own owner; and its Project N has the config's id, number and title, is **not public** (a public
    Project stops every command: `STOP: the Project is public; every draft is exposed`), and is
    **linked to the config's repo** on GitHub (so a config cannot bind a repo to another repo's
    board). Writes also need it open and updatable.
@@ -51,8 +52,9 @@ Python 3 (standard library only), calling `gh api graphql` (gh does the login). 
    Reads are retried on 502s, timeouts and rate limits (3 more tries).
 7. **A lock per board** (flock, `~/.local/state/gh-board/<board>.lock`): writes on one machine
    queue. An **audit log** of every write and its result: `~/.local/state/gh-board/<board>.log`.
-8. **Never list**: `~/.config/gh-board/never.json`, e.g. `[1, 2]`: Projects no config or init
-   may use (so no board may be named `never`).
+8. **Never list**: `~/.config/gh-board/never.json`, e.g. `[1, 2, "SomeOrg/3"]`: Projects no
+   config or init may use (so no board may be named `never`). A plain number is a Project of
+   the logged-in user, `"Owner/N"` Project N of that user or organization.
 9. **gh gets an allowlist of environment variables** (home, path, locale, its login, keyring,
    proxy and certificates): no `GH_DEBUG`/`DEBUG`/`GODEBUG` (they print HTTP traffic), no
    `GH_HOST`. Requests go on stdin (`gh api graphql --input -`), never as `-f`/`-F` arguments.
@@ -122,7 +124,8 @@ Do this once per board, on the web, **before** `gh-board init`: the config recor
 title, so a rename after `init` stops every command (fix the `"title"` in the config if you
 rename it).
 
-1. **Create** a Project (your profile: Projects, New project, Table). Keep it **private** (the
+1. **Create** a Project (your profile: Projects, New project, Table; for a team, the
+   organization's Projects tab instead, see Organization boards). Keep it **private** (the
    default); gh-board stops on a public one.
 2. **Name it** (the title at the top), e.g. after its repo.
 3. **Fields** (Project menu `⋯`, Settings, Custom fields, New field):
@@ -180,6 +183,24 @@ exact text through, and says why. The guard refuses sessions any edit of this fo
 ```json
 "allow": [{"rule": "private-name", "text": "Orion", "reason": "also the product's public name"}]
 ```
+
+## Organization boards
+
+A board can be an organization's Project, for a team: `gh-board init BOARD --number N --org ORG`
+from a clone of the organization's repo. The config gets `"org": "ORG"`; `"owner"` stays your gh
+login. Everything else is the same (drafts, ID, Status, Order, the same checks), with these
+differences:
+
+- Create it under the organization (its Projects tab), keep it private, and link it to a repo
+  of the same organization (GitHub links a Project only to repos of its owner).
+- Every member with access sees the drafts, their bodies and the Owner lines. So gh-board also
+  scans its own lines there: the Owner line it writes (the machine is in it) and a note's header
+  (the session name). A machine on a private-names list refuses the write; pass `--machine` a
+  name the team may see.
+- Teammates may add items on the web. An Issue or pull request is reported by `check` and never
+  written; so is a Status option a workflow sets.
+- The guard lets `gh project view/item-list/field-list` run only with `--owner ORG`.
+- gh's token needs `read:org` and `project` (`gh auth refresh -s read:org,project`).
 
 ## Privacy scan
 
@@ -246,7 +267,8 @@ error · 3 safeguard stop · 4 a write whose outcome is unknown: run `gh-board c
   ever ran after, `check` shows it ("Todo but has an Owner line"). Turning that workflow off
   in the Project's settings removes the race.
 - The config, never list, lock and log are found through `$HOME`.
-- Only Projects of the logged-in user: gh-board does not reach an organization's Projects.
+- An organization's board has no "Ready for Review" state: the board rules are the same three
+  Statuses.
 - "Read only your own board" is enforced by the guard (text matching) and by `--override`
   asking a person; the gh token itself can read every Project of its user. A Grep or Glob over
   a folder above the configs (e.g. the home folder) is not refused.

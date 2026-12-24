@@ -57,8 +57,10 @@
 +         if False:
 
 @ plugin/ghboard/board.py | list: archived items are read too
--   items(first:100,after:$after,archivedStates:[ARCHIVED,NOT_ARCHIVED]){{totalCount
-+   items(first:100,after:$after){{totalCount
+-               + _BOARD % (_PROJECT + "\n  items(first:100,after:$after,archivedStates:[ARCHIVED,"
+-                           "NOT_ARCHIVED]){totalCount\n   pageInfo{hasNextPage endCursor} nodes{"
++               + _BOARD % (_PROJECT + "\n  items(first:100,after:$after"
++                           "){totalCount\n   pageInfo{hasNextPage endCursor} nodes{"
 
 @ plugin/ghboard/board.py | board changing between pages
 -             if len(items) == total and len({i.pvti for i in items}) == total:
@@ -69,7 +71,7 @@
 +             if False:
 
 @ plugin/ghboard/board.py | the Project turns public between the read and the item check
--         self.check_project(d.get("viewer"), for_write)
+-         self.check_project(d, for_write)
 -         return self.check_item(d.get("node"), pvti)
 +         return self.check_item(d.get("node"), pvti)
 
@@ -221,7 +223,7 @@
 +         raise ConfigError(f"{what} is open to others
 
 @ plugin/ghboard/config.py | a Project on the never list is a stop
--     if cfg["number"] in never_numbers():
+-     if on_never_list(cfg["number"], cfg.get("org"), cfg["owner"]):
 +     if False:
 
 @ plugin/ghboard/config.py | another repo's folder: no board found
@@ -729,11 +731,11 @@
 +     if len(rest) < 2 or not re.fullmatch(r"[0-9]+", rest[1]):
 
 @ plugin/scripts/guard.py | guard: a session reads only its own board
--     if number != cfg["number"] or owner.lower() not in ("@me", cfg["owner"].lower()):
-+     if owner.lower() not in ("@me", cfg["owner"].lower()):
+-     if number != cfg["number"] or owner.lower() not in allowed:
++     if owner.lower() not in allowed:
 
 @ plugin/scripts/guard.py | guard: a session reads only its own board
--     if number != cfg["number"] or owner.lower() not in ("@me", cfg["owner"].lower()):
+-     if number != cfg["number"] or owner.lower() not in allowed:
 +     if number != cfg["number"]:
 
 @ plugin/scripts/guard.py | guard: a session reads only its own board
@@ -821,3 +823,94 @@
 @ plugin/scripts/guard.py | guard: a path into gh-board's configs but this folder's board config
 -     if tool == "Glob" and isinstance(pattern, str) and pattern:
 +     if False:
+
+# ---- 0.5.0: organizations' boards (one read path through repositoryOwner, the owner checked on
+# every answer), the never list by owner, gh-board's own lines scanned on org boards
+
+@ plugin/ghboard/board.py | org board: an owner of the wrong kind or login is a stop
+-         wrong = owner_problem(o, kind, who)
+-         if wrong:
+-             raise SafeguardStop("STOP: " + wrong)
+-         p = o.get("projectV2")
++         p = o.get("projectV2")
+
+@ plugin/ghboard/board.py | org board: an owner of the wrong kind or login is a stop
+-         wrong = owner_problem(p.get("owner"), kind, who, f"Project {c['number']}")
++         wrong = None
+
+@ plugin/ghboard/board.py | org board: an owner of the wrong kind or login is a stop
+-     if got_kind != kind or not isinstance(got, str) or got.lower() != login.lower():
++     if got_kind != kind:
+
+@ plugin/ghboard/board.py | org board: an owner of the wrong kind or login is a stop
+-     if got_kind != kind or not isinstance(got, str) or got.lower() != login.lower():
++     if not isinstance(got, str) or got.lower() != login.lower():
+
+@ plugin/ghboard/board.py | org board: an owner of the wrong kind or login is a stop
+-             raise SafeguardStop(f"STOP: GitHub knows no {kind} {who} (the board's owner)")
++             return {}
+
+@ plugin/ghboard/board.py | org board: list, show, add, status, note, done, edit, check
+-     return ("Organization", cfg["org"]) if cfg.get("org") else ("User", cfg["owner"])
++     return ("Organization", cfg["owner"]) if cfg.get("org") else ("User", cfg["owner"])
+
+@ plugin/ghboard/board.py | gh logged in as another user
+-                 if isinstance(login, str) and login.lower() != self.cfg["owner"].lower():
++                 if False:
+
+@ plugin/ghboard/config.py | org board: the never list
+-         return (org.lower(), number) in pairs
++         return (org.lower(), number) in pairs or number in numbers
+
+@ plugin/ghboard/config.py | org board: the never list
+-     return number in numbers or (owner is not None and (owner.lower(), number) in pairs)
++     return number in numbers
+
+@ plugin/ghboard/config.py | org board: the never list
+-         else:
+-             data = None
+-             break
++         else:
++             pass
+
+@ plugin/ghboard/config.py | org board: list, show, add
+-     if "org" in cfg and (not isinstance(cfg["org"], str) or not _LOGIN.match(cfg["org"])):
++     if "org" in cfg and not isinstance(cfg["org"], str):
+
+@ plugin/ghboard/init.py | org board: init --org
+-     kind, who = ("Organization", org) if org else ("User", login)
++     kind, who = ("User", org) if org else ("User", login)
+
+@ plugin/ghboard/init.py | org board: init --org
+-     wrong = owner_problem(o, kind, who)
++     wrong = None
+
+@ plugin/ghboard/init.py | org board: init --org
+-     if config.on_never_list(number, org):
++     if False:
+
+@ plugin/ghboard/init.py | org board: init --org
+-     if org:
+-         cfg["org"] = o.get("login")
++     if org:
++         cfg["org"] = org
+
+@ plugin/ghboard/ops.py | org board: gh-board's own lines are scanned there
+-     if ctx.cfg.get("org"):
+-         privacy.check(ctx, [("Owner line", privacy.one_line(line))], hint=privacy.OWN_HINT)
++     if False:
++         privacy.check(ctx, [("Owner line", privacy.one_line(line))], hint=privacy.OWN_HINT)
+
+@ plugin/ghboard/ops.py | org board: gh-board's own lines are scanned there
+-     if ctx.cfg.get("org"):   # the team sees the note's header (with this session's name) too
++     if False:
+
+@ plugin/ghboard/ops.py | org board: gh-board's own lines are scanned there
+-     line = _owner_line(ctx, to, machine, note) if to is not None else None   # before any read
+-     with BoardLock(b.name):
++     line = rules.owner_line(to, _machine(machine), note) if to is not None else None
++     with BoardLock(b.name):
+
+@ plugin/scripts/guard.py | guard: an org board: gh project reads need --owner ORG
+-     allowed = (cfg["org"].lower(),) if cfg.get("org") else ("@me", cfg["owner"].lower())
++     allowed = (cfg["org"].lower(), "@me") if cfg.get("org") else ("@me", cfg["owner"].lower())

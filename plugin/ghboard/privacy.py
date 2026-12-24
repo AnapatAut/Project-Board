@@ -2,8 +2,9 @@
 
 What is scanned is the text the caller gives (a title, a body file or stdin, a note, a
 --not-needed reason, an Owner-line note; for edit, the lines that are new against the body on
-the board). gh-board's own lines (the Owner line with its machine, a note header) and text that
-is already on GitHub are not.
+the board). gh-board's own lines (the Owner line with its machine, a note header) are scanned
+only on an organization's board, where every member sees them. Text that is already on GitHub
+is not.
 
 Rules:
   - privacy-rules next to the ghboard package (the repo's git hooks read the same file): one
@@ -186,7 +187,14 @@ def one_line(text):
     return None if text is None else [(None, text)]
 
 
-def check(ctx, parts):
+HINT = ("remove it; for a false alarm a person adds {\"rule\", \"text\", \"reason\"} "
+        "to \"allow\" in the board's config")
+OWN_HINT = ("this is a line gh-board writes, and on an organization's board every member sees "
+            "it: give --machine a name the team may see (or use a session name that is not "
+            "private); for a false alarm a person adds an \"allow\" entry")
+
+
+def check(ctx, parts, hint=HINT):
     """Refuse (exit 1, nothing sent) if `parts` has a hit. parts: [(label, value)], value a
     whole text (its lines numbered), one_line(text), [(line number, line)] for chosen lines, or
     None (skipped)."""
@@ -200,8 +208,7 @@ def check(ctx, parts):
     if not hits:
         return
     lines = [f"{place(label, no, col, length)}: rule {rule}" for label, no, col, length, rule in hits]
-    lines.append("remove it; for a false alarm a person adds {\"rule\", \"text\", \"reason\"} "
-                 "to \"allow\" in the board's config")
+    lines.append(hint)
     raise Refused(f"privacy: refused, nothing sent: the text has {len(hits)} "
                   f"hit{'s' if len(hits) != 1 else ''} (rule and place below; the text is not shown)",
                   "\n".join(lines))

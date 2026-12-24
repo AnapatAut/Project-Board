@@ -1,8 +1,10 @@
 """Reading a board, with the project check on every read and the item check before every write.
 
-Project check (every GitHub answer): the viewer is the config's owner, and viewer.projectV2
-(number) has the config's id, number and title, is not public, and is linked to the config's
-repo on GitHub (so a config cannot bind a repo to another repo's board). Item check: the item's
+Project check (every GitHub answer): the viewer is the config's owner (the person whose gh login
+it is); the board's owner (the config's org, else that user), read as repositoryOwner(login), is
+of that kind and login, and so is the Project's own owner; its projectV2(number) has the config's
+id, number and title, is not public, and is linked to the config's repo on GitHub (so a config
+cannot bind a repo to another repo's board). Item check: the item's
 project is the config's Project, it is a draft item, not archived. Fields are read by their
 ids from the config, never by name.
 """
@@ -15,6 +17,7 @@ import re
 from .errors import BoardError, GhError, SafeguardStop, UsageError
 
 _PROJECT = ("id number title public closed viewerCanUpdate "
+            "owner{__typename ... on User{login} ... on Organization{login}} "
             "repositories(first:100){totalCount nodes{nameWithOwner}}")
 
 _ITEM = """id type isArchived createdAt project{id}
@@ -23,17 +26,43 @@ fieldValues(first:50){pageInfo{hasNextPage} nodes{__typename
  ... on ProjectV2ItemFieldNumberValue{number field{... on ProjectV2Field{id}}}
  ... on ProjectV2ItemFieldSingleSelectValue{optionId field{... on ProjectV2SingleSelectField{id}}}}}"""
 
-BOARD_READ = f"""query BoardRead($number:Int!,$after:String){{viewer{{login
- projectV2(number:$number){{{_PROJECT}
-  items(first:100,after:$after,archivedStates:[ARCHIVED,NOT_ARCHIVED]){{totalCount
-   pageInfo{{hasNextPage endCursor}} nodes{{{_ITEM}}}}}}}}}}}"""
+# The board's owner (a user or an organization) by its login; its Project by number.
+_BOARD = ("board: repositoryOwner(login:$owner){__typename login ... on ProjectV2Owner{"
+          "projectV2(number:$number){%s}}}")
 
-ITEM_READ = f"""query ItemRead($number:Int!,$item:ID!){{viewer{{login
- projectV2(number:$number){{{_PROJECT}}}}}
- node(id:$item){{__typename ... on ProjectV2Item{{{_ITEM}}}}}}}"""
+BOARD_READ = ("query BoardRead($owner:String!,$number:Int!,$after:String){viewer{login}\n "
+              + _BOARD % (_PROJECT + "\n  items(first:100,after:$after,archivedStates:[ARCHIVED,"
+                          "NOT_ARCHIVED]){totalCount\n   pageInfo{hasNextPage endCursor} nodes{"
+                          + _ITEM + "}}") + "}")
+
+ITEM_READ = ("query ItemRead($owner:String!,$number:Int!,$item:ID!){viewer{login}\n "
+             + _BOARD % _PROJECT
+             + "\n node(id:$item){__typename ... on ProjectV2Item{" + _ITEM + "}}}")
+
+WHO_READ = "query Who{viewer{login}}"
 
 PUBLIC_STOP = "STOP: the Project is public; every draft is exposed"
 PAGE_TRIES = 3
+
+
+def board_owner(cfg):
+    """(GitHub type, login) of the board's owner: the config's org, else its owner (a user)."""
+    return ("Organization", cfg["org"]) if cfg.get("org") else ("User", cfg["owner"])
+
+
+def owner_problem(o, kind, login, what=None):
+    """Why `o` (a GitHub owner {__typename, login}) is not the `kind` `login`, or None. what:
+    the Project it owns (None: `o` is the owner itself, read by its login)."""
+    if not isinstance(o, dict):
+        return f"GitHub gave no owner for {what or login}"
+    got_kind, got = o.get("__typename"), o.get("login")
+    if got_kind != kind or not isinstance(got, str) or got.lower() != login.lower():
+        if what is None:
+            return (f"{got!r} on GitHub is a {got_kind or 'nothing'}, not the {kind} {login} "
+                    "the config names")
+        return (f"{what} is owned by {got_kind or '?'} {got!r}, not {kind} {login} "
+                "(the config's)")
+    return None
 
 
 def link_problem(p, repo, number):
@@ -80,18 +109,29 @@ class Board:
         self.status_names = {cfg["status"][s]: s for s in ("Todo", "In Progress", "Done")}
 
     # -- checks -------------------------------------------------------------------------
-    def check_project(self, viewer, for_write):
-        """The project check on one answer's viewer part. Raises SafeguardStop."""
+    def check_project(self, d, for_write):
+        """The project check on one whole answer (viewer and board). Raises SafeguardStop."""
         c = self.cfg
+        viewer = d.get("viewer") if isinstance(d, dict) else None
         if not isinstance(viewer, dict):
             raise SafeguardStop("STOP: no viewer in GitHub's answer")
         login = viewer.get("login")
         if not isinstance(login, str) or login.lower() != c["owner"].lower():
             raise SafeguardStop(f"STOP: gh is logged in as {login!r}, not {c['owner']} "
                                 "(the board's owner): check GH_TOKEN and gh auth status")
-        p = viewer.get("projectV2")
+        kind, who = board_owner(c)
+        o = d.get("board")
+        if not isinstance(o, dict):
+            raise SafeguardStop(f"STOP: GitHub knows no {kind} {who} (the board's owner)")
+        wrong = owner_problem(o, kind, who)
+        if wrong:
+            raise SafeguardStop("STOP: " + wrong)
+        p = o.get("projectV2")
         if not isinstance(p, dict):
-            raise SafeguardStop(f"STOP: {c['owner']} has no Project {c['number']}")
+            raise SafeguardStop(f"STOP: {who} has no Project {c['number']}")
+        wrong = owner_problem(p.get("owner"), kind, who, f"Project {c['number']}")
+        if wrong:
+            raise SafeguardStop("STOP: " + wrong)
         if p.get("public") is not False:
             raise SafeguardStop(PUBLIC_STOP)
         got = (p.get("id"), p.get("number"), p.get("title"))
@@ -165,8 +205,17 @@ class Board:
             return gh.read(document, variables)
         except GhError as e:
             if e.no_project:
-                raise SafeguardStop(f"STOP: {self.cfg['owner']} has no Project {self.cfg['number']}",
-                                    e.message)
+                # Another login does not see a user's private Project: say which login it was.
+                try:
+                    login = (gh.read(WHO_READ, {}).get("viewer") or {}).get("login")
+                except GhError:
+                    login = None
+                if isinstance(login, str) and login.lower() != self.cfg["owner"].lower():
+                    raise SafeguardStop(f"STOP: gh is logged in as {login!r}, not "
+                                        f"{self.cfg['owner']} (the board's owner): check "
+                                        "GH_TOKEN and gh auth status", e.message)
+                raise SafeguardStop(f"STOP: {board_owner(self.cfg)[1]} has no Project "
+                                    f"{self.cfg['number']}", e.message)
             raise
 
     def read_all(self, for_write=False):
@@ -177,9 +226,9 @@ class Board:
         for _ in range(PAGE_TRIES):
             items, after, total = [], None, None
             while True:
-                d = self._read(BOARD_READ, {"number": self.cfg["number"], "after": after})
-                v = d.get("viewer")
-                p = self.check_project(v, for_write)
+                d = self._read(BOARD_READ, {"owner": board_owner(self.cfg)[1],
+                                            "number": self.cfg["number"], "after": after})
+                p = self.check_project(d, for_write)
                 try:
                     conn = p["items"]
                     total = conn["totalCount"]
@@ -200,8 +249,9 @@ class Board:
 
     def read_item(self, pvti, for_write=False):
         """One item, fresh: project check and item check in the same answer."""
-        d = self._read(ITEM_READ, {"number": self.cfg["number"], "item": pvti})
-        self.check_project(d.get("viewer"), for_write)
+        d = self._read(ITEM_READ, {"owner": board_owner(self.cfg)[1],
+                                   "number": self.cfg["number"], "item": pvti})
+        self.check_project(d, for_write)
         return self.check_item(d.get("node"), pvti)
 
     def resolve(self, ref, items=None):

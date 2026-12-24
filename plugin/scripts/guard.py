@@ -3,7 +3,8 @@
   PreToolUse (no argument): reads the tool call (JSON on stdin) and refuses, with a reason:
     - Bash: `gh api graphql` (any), `gh api` on a projectsV2 path, a GitHub GraphQL URL (curl
       and the like), and `gh project` but view, item-list, field-list of this folder's board
-      (its number, with --owner @me or the board's owner; `gh project list` shows every board);
+      (its number, with --owner @me or the board's owner, or for an organization's board the
+      organization's login; `gh project list` shows every board);
       a command naming gh-board's configs (~/.config/gh-board) or this folder's install
       (.claude/gh-board) unless every part of it only reads (cat, ls, head, ...); a path into
       the configs but this folder's board config (another board's config, never.json, the
@@ -173,8 +174,9 @@ def _project_read_problem(sub, args, own):
                 "(this folder's board)")
     owners, rest = _owner_and_args(args)
     if len(owners) != 1 or not owners[0]:
-        return (f"`gh project {sub}` needs exactly one --owner here (@me or the board's owner), "
-                "so the guard can tell whose board it is; or use gh-board list/show")
+        return (f"`gh project {sub}` needs exactly one --owner here (the board's owner: @me or "
+                "its login; an organization's login for its board), so the guard can tell whose "
+                "board it is; or use gh-board list/show")
     if len(rest) != 2 or not re.fullmatch(r"[0-9]+", rest[1]):
         return f"`gh project {sub}` needs the board's number here; or use gh-board list/show"
     name, cfg = own.get()
@@ -182,9 +184,12 @@ def _project_read_problem(sub, args, own):
         return (f"`gh project {sub}` is refused here: this folder reads only its own board"
                 f"{own.because()}")
     owner, number = owners[0], int(rest[1])
-    if number != cfg["number"] or owner.lower() not in ("@me", cfg["owner"].lower()):
+    # An organization's board: only its login (@me is the user's own Projects).
+    allowed = (cfg["org"].lower(),) if cfg.get("org") else ("@me", cfg["owner"].lower())
+    whose = cfg.get("org") or cfg["owner"]
+    if number != cfg["number"] or owner.lower() not in allowed:
         return (f"`gh project {sub} {number} --owner {owner}` is refused here: this folder reads "
-                f"only its own board (board {name}: Project {cfg['number']} of {cfg['owner']}), "
+                f"only its own board (board {name}: Project {cfg['number']} of {whose}), "
                 "never another repo's")
     return None
 
