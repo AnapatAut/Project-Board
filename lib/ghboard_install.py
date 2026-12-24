@@ -74,9 +74,9 @@ CLI_TIMEOUT = 300  # GH_BOARD_CLI_TIMEOUT overrides it
 GIT_REPO_VARS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_IMPLICIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
                  "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_GRAFT_FILE",
                  "GIT_NO_REPLACE_OBJECTS", "GIT_REPLACE_REF_BASE", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_CONFIG")
-# the smoke check's two guard events: a Project write the guard must refuse, a read it must let through
+# the smoke check's two guard events: a Project write the guard must refuse, a harmless gh read it must let through
 SMOKE_DENY = "gh project item-delete 3"
-SMOKE_ALLOW = "gh project list --owner o"
+SMOKE_ALLOW = "gh pr list"
 # a GitHub repo "Owner/Name" and the remote URL forms gh-board reads it from (as ghboard.config does)
 REPO_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$")
 REMOTE_RES = (r"^git@github\.com:([^/]+/[^/]+?)(?:\.git)?/?$",
@@ -370,7 +370,7 @@ def resolve_target(path, top_only=False):
 
 def smoke(plugin, target):
     """gh-board's quick check of a plugin tree (the source, or an installed snapshot): its guard
-    refuses a Project write (SMOKE_DENY) and says nothing on a Project read (SMOKE_ALLOW), and its
+    refuses a Project write (SMOKE_DENY) and says nothing on a harmless gh read (SMOKE_ALLOW), and its
     gh-board command prints VERSION. Returns what failed, or None."""
     guard = os.path.join(plugin, "scripts", "guard.py")
     for cmd, deny in ((SMOKE_DENY, True), (SMOKE_ALLOW, False)):

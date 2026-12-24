@@ -76,7 +76,8 @@ def owner_body(name, rest="Work." + LINKS):
 
 def board(items, **proj):
     p = {"id": "PVT_test1", "number": 3, "title": "Test Board", "owner": "tester",
-         "public": False, "closed": False, "viewerCanUpdate": True, "fields": FIELDS, "items": items}
+         "public": False, "closed": False, "viewerCanUpdate": True, "fields": FIELDS, "items": items,
+         "repos": ["tester/site", "Tester/Proj"]}
     p.update(proj)
     other = {"id": "PVT_other1", "number": 1, "title": "Private One", "owner": "tester",
              "fields": [dict(f, id=f["id"] + "o") for f in FIELDS],
@@ -295,17 +296,29 @@ def _(e):
     expect_code(r, 2)
     r = e.run("done", "4", "--board", "t")
     expect_code(r, 3)
-    expect("bound to repo tester/proj" in r[2], "says which repo")
+    expect("bound to repo tester/proj" in r[2] and "run it in that repo" in r[2], f"says which repo: {r[2]}")
+    expect("needs a person" not in r[2], "no --override given: no question for a person")
     expect(e.writes() == [] and e.calls() == [], "no gh call")
 
 
-@test("scope: --override lets another repo's folder use the board, and logs it")
+@test("scope: --override on another repo's board needs a 'y' typed on the terminal; then logged")
 def _(e):
     subprocess.run(["git", "-C", e.work, "remote", "set-url", "origin",
                     "git@github.com:tester/other.git"], check=True)
-    r = e.run("done", "4", "--board", "t", "--override")
-    expect_code(r, 0)
-    expect("--override used" in r[2], "warns")
+    for args in (("list",), ("show", "4"), ("done", "4")):
+        r = e.run(*args, "--board", "t", "--override")   # a session: no terminal
+        expect_code(r, 3, f"{args} without a terminal:")
+        expect("needs a person" in r[2], f"says a person: {r[2]}")
+    p = subprocess.run([GHB, "list", "--board", "t", "--override"], capture_output=True,
+                       cwd=e.work, env=e.env(), input=b"y\n", start_new_session=True)
+    expect(p.returncode == 3, f"'y' on stdin is not a terminal: exit {p.returncode}")
+    expect(e.calls() == [], "no gh call before a person said y")
+    code, out = _run_tty(e, ["done", "4", "--board", "t", "--override"], b"n\n")
+    expect(code == 3 and e.calls() == [], f"'n': {code} {out}")
+    code, out = _run_tty(e, ["done", "4", "--board", "t", "--override"], b"y\n")
+    expect(code == 0, f"'y': {code} {out}")
+    expect("--override used" in out, "warns")
+    expect(e.it("PVTI_a4")["values"]["PVTSSF_st"] == "o_done", "done")
     expect(any(l["event"] == "override" and "repo scope" in l["what"] for l in e.log()), "logged")
 
 
@@ -403,6 +416,46 @@ def _(e):
     r = e.run("done", "4")
     expect_code(r, 3)
     expect(e.writes() == [], "no write")
+
+
+@test("project check: a Project not linked to the config's repo on GitHub: stop (exit 3), no write")
+def _(e):
+    for repos, what in (([], "linked to no repo"), (["tester/site"], "another repo only"),
+                        (["tester/proj2", "other/proj"], "near names")):
+        st = standard()
+        st["projects"][0]["repos"] = repos
+        e.set(st)
+        for args in (("list",), ("show", "4"), ("done", "4"), ("check",)):
+            r = e.run(*args)
+            expect_code(r, 3, f"{what} {args}:")
+            expect("not linked to repo tester/proj" in r[2], f"says why: {r[2]}")
+        expect(e.writes() == [], f"{what}: no write")
+    st = standard()
+    st["projects"][0]["repos"] = [f"tester/r{i}" for i in range(100)] + ["tester/proj"]
+    e.set(st)
+    r = e.run("list")
+    expect_code(r, 3, "over 100 linked repos (this one past the first 100):")
+    expect("more than gh-board reads" in r[2], r[2])
+    st["projects"][0]["repos"] = [f"tester/r{i}" for i in range(99)] + ["TESTER/PROJ"]
+    e.set(st)
+    expect_code(e.run("list"), 0, "100 linked, this one among them, other case:")
+
+
+@test("project check: linked repositories missing or malformed in GitHub's answer: a stop reason")
+def _(e):
+    sys.path.insert(0, PLUGIN)
+    try:
+        from ghboard.board import link_problem
+    finally:
+        sys.path.remove(PLUGIN)
+    for p in ({}, {"repositories": None}, {"repositories": {"nodes": []}},
+              {"repositories": {"totalCount": 1}}, {"repositories": {"totalCount": "1", "nodes": []}}):
+        expect(link_problem(p, "tester/proj", 3) and "no linked repositories" in link_problem(p, "tester/proj", 3),
+               f"{p}: {link_problem(p, 'tester/proj', 3)}")
+    good = {"repositories": {"totalCount": 1, "nodes": [{"nameWithOwner": "Tester/Proj"}]}}
+    expect(link_problem(good, "tester/proj", 3) is None, "linked")
+    bad = {"repositories": {"totalCount": 2, "nodes": [None, {"nameWithOwner": 7}]}}
+    expect("not linked" in (link_problem(bad, "tester/proj", 3) or ""), "junk nodes")
 
 
 # ============================== item check =================================================
@@ -1898,6 +1951,23 @@ def _(e):
     expect_code(e.run("check"), 0, "the new config works:")
 
 
+@test("init: a Project not linked to this repo on GitHub is refused (exit 1), nothing written")
+def _(e):
+    _init_env(e, repos=["tester/site"])   # another repo's board with the right fields
+    r = e.run("init", "t", "--number", "3", "--print")
+    expect_code(r, 1)
+    expect("not linked to repo tester/proj" in r[2] and "'Test Board'" in r[2], f"says why: {r[2]}")
+    expect(r[1] == "", f"no config shown: {r[1]!r}")
+    code, out = _run_tty(e, ["init", "t", "--number", "3"], b"y\n")
+    expect(code == 1 and not os.path.exists(os.path.join(e.cfgdir, "t.json")), f"not written: {code} {out}")
+    _init_env(e, repos=[])
+    expect_code(e.run("init", "t", "--number", "3", "--print"), 1, "linked to no repo:")
+    _init_env(e, repos=["tester/site"])
+    r = e.run("init", "t", "--number", "3", "--repo", "tester/site", "--print")
+    expect_code(r, 0, "--repo the linked one:")
+    expect(json.loads(r[1].split("\n", 1)[1])["repo"] == "tester/site", r[1])
+
+
 @test("init: refused: public, never list, existing config, wrong or missing fields")
 def _(e):
     _init_env(e, public=True)
@@ -1987,11 +2057,12 @@ def _guard(event, home, project, raw=None):
     return o["permissionDecisionReason"]
 
 
-def _bash(e, cmd):
-    return _guard({"tool_name": "Bash", "tool_input": {"command": cmd}}, e.home, e.dir)
+def _bash(e, cmd, project=None):
+    """The guard on a Bash call, the project folder the board's repo (e.work) unless given."""
+    return _guard({"tool_name": "Bash", "tool_input": {"command": cmd}}, e.home, project or e.work)
 
 
-@test("guard: gh project writes are refused in every form; its four reads pass")
+@test("guard: gh project writes are refused in every form; reads of this folder's board pass")
 def _(e):
     for cmd in ("gh project item-delete 3 --owner o --id x",
                 "gh project item-archive 3 --owner o --id x",
@@ -2008,13 +2079,96 @@ def _(e):
                 "gh project -- item-delete 3", "xargs gh project item-delete < ids"):
         r = _bash(e, cmd)
         expect(r and "refused" in r, f"{cmd!r}: {r}")
-    for cmd in ("gh project list --owner o", "gh project view 3 --owner o",
-                "gh project item-list 3 --owner o --format json",
-                "gh project field-list 3 --owner o", "gh project --owner o view 3",
+    for cmd in ("gh project view 3 --owner tester", "gh project view 3 --owner @me",
+                "gh project item-list 3 --owner tester --format json",
+                "gh project field-list 3 --owner=TESTER", "gh project --owner @me view 3",
+                "gh project item-list --format json --owner @me 3 -L 500",
                 "gh-board list", "gh pr list", "git log", "ls",
                 "git commit -m 'note: gh project item-create is refused'"):
         r = _bash(e, cmd)
         expect(r is None, f"{cmd!r} should pass: {r}")
+
+
+@test("guard: a session reads only its own board: other boards, gh project list, no --owner: refused")
+def _(e):
+    for cmd in ("gh project list --owner tester", "gh project list", "gh project list --owner @me",
+                "gh project view 1 --owner tester", "gh project view 3 --owner someone",
+                "gh project item-list 1 --owner @me", "gh project field-list 4 --owner=tester",
+                "gh project view 3", "gh project item-list 3 --owner @me --owner someone",
+                "gh project view --owner @me", "gh project view x3 --owner @me",
+                "gh project view 3 --owner", "gh project view 3 4 --owner @me",
+                "ls && gh project item-list 1 --owner @me",
+                "bash -c 'gh project view 1 --owner @me'"):
+        r = _bash(e, cmd)
+        expect(r and "refused" in r or r and "needs" in r, f"{cmd!r}: {r}")
+    r = _bash(e, "gh project view 1 --owner tester")
+    expect("Project 3 of tester" in r and "another repo's" in r, f"names this folder's board: {r}")
+    for cmd in ("gh project list --owner tester", "gh project list --owner @me 3"):
+        r = _bash(e, cmd)
+        expect(r and "shows every board" in r, f"{cmd!r} says why: {r}")
+    for cmd in ("gh project view 3 --owner", "gh project view 3", "gh project view 3 --owner @me --owner=@me"):
+        r = _bash(e, cmd)
+        expect(r and "needs exactly one --owner" in r, f"{cmd!r} says why: {r}")
+    # A folder bound to no board (another repo, or none) reads no board.
+    expect("no board" in (_bash(e, "gh project view 3 --owner @me", project=e.dir) or ""),
+           "a folder outside a repo")
+    subprocess.run(["git", "-C", e.work, "remote", "set-url", "origin",
+                    "git@github.com:tester/other.git"], check=True)
+    r = _bash(e, "gh project view 3 --owner @me")
+    expect(r and "no board is bound to repo tester/other" in r, f"another repo: {r}")
+
+
+@test("guard: a path into gh-board's configs but this folder's board config is refused")
+def _(e):
+    other = e.write_cfg("other", dict(CFG, repo="tester/other", number=4))
+    nv = e.file("never-src", "[1]")
+    os.replace(nv, os.path.join(e.cfgdir, "never.json"))
+    os.chmod(os.path.join(e.cfgdir, "never.json"), 0o600)
+    side = os.path.join(e.dir, "side")
+    os.symlink(e.cfgdir, side)
+    for cmd in ("cat ~/.config/gh-board/other.json", "cat " + other, "jq . ~/.config/gh-board/never.json",
+                "ls ~/.config/gh-board", "ls -la ~/.config/gh-board/", "ls ~/.config/gh-board | wc -l",
+                "cat ~/.config/gh-board/*.json", "cat ~/.config/*/other.json", "cat ~/.c*/gh-board/o*",
+                "cat ~/.config/gh-board/zz*",
+                "head -1 " + os.path.join(side, "other.json"), "grep -r repo " + side,
+                "cat $HOME/.config/gh-board/t.json", "cat ${HOME}/.config/gh*/other.json",
+                "cd ~/.config/gh-board && cat t.json",
+                "cd ~ && cat .config/gh-board/t.json", "cat ~/.config/gh-board/t.json ~/.config/gh-board/other.json",
+                "cat ~/.config/gh-board/nope.json", "diff --from-file=~/.config/gh-board/other.json x",
+                "bash -c 'cat ~/.config/gh-board/other.json'",
+                "bash <<'EOF'\ncat ~/.config/gh-board/other.json\nEOF"):
+        r = _bash(e, cmd)
+        expect(r and "refused" in r, f"{cmd!r}: {r}")
+    for cmd in ("cat ~/.config/gh-board/t.json", "jq .repo " + os.path.join(e.cfgdir, "t.json"),
+                "stat ~/.config/gh-board/t.json", "cat ~/.config/gh-board/../gh-board/t.json",
+                "cat ~/.config/gh-boardx/a", "ls ~/.config", "echo 'see ~/.config/gh-board/x for it'",
+                "cat <<'EOF'\nsee ~/.config/gh-board/other.json\nEOF", "ls ~/tools/*/x"):
+        r = _bash(e, cmd)
+        expect(r is None, f"{cmd!r} should pass: {r}")
+    # A folder bound to no board reads no config.
+    r = _bash(e, "cat ~/.config/gh-board/t.json", project=e.dir)
+    expect(r and "no board" in r, f"no board: {r}")
+    # Read, Grep, Glob.
+    for tool, key, path in (("Read", "file_path", other), ("Read", "file_path", os.path.join(side, "other.json")),
+                            ("Read", "file_path", os.path.join(e.cfgdir, "never.json")),
+                            ("Grep", "path", e.cfgdir), ("Glob", "path", e.cfgdir + "/"),
+                            ("Grep", "path", "~/.config/gh-board/other.json")):
+        r = _guard({"tool_name": tool, "tool_input": {key: path, "pattern": "x"}}, e.home, e.work)
+        expect(r and "own board" in r, f"{tool} {path}: {r}")
+    for ti in ({"pattern": "~/.config/gh-board/*.json"}, {"pattern": e.cfgdir + "/o*"},
+               {"path": os.path.join(e.home, ".config"), "pattern": "gh-board/*"},
+               {"path": "~/.config", "pattern": "*/other.json"}):
+        r = _guard({"tool_name": "Glob", "tool_input": ti}, e.home, e.work)
+        expect(r and "own board" in r, f"Glob {ti}: {r}")
+    for ti in ({"pattern": "**/*.py"}, {"pattern": "~/.config/gh-board/t.json"},
+               {"path": e.work, "pattern": "*.md"}):
+        r = _guard({"tool_name": "Glob", "tool_input": ti}, e.home, e.work)
+        expect(r is None, f"Glob {ti} should pass: {r}")
+    for tool, key, path in (("Read", "file_path", os.path.join(e.cfgdir, "t.json")),
+                            ("Read", "file_path", os.path.join(e.work, "README.md")),
+                            ("Grep", "path", e.work), ("Glob", "path", e.work), ("Grep", "path", None)):
+        r = _guard({"tool_name": tool, "tool_input": {key: path, "pattern": "x"}}, e.home, e.work)
+        expect(r is None, f"{tool} {path} should pass: {r}")
 
 
 @test("guard: gh api graphql, gh api on projectsV2 and GraphQL URLs are refused; other gh api passes")
@@ -2041,8 +2195,7 @@ def _(e):
         r = _bash(e, cmd)
         expect(r and "refused" in r, f"{cmd!r}: {r}")
     for cmd in ("cat ~/.config/gh-board/t.json", "ls -la .claude/gh-board/dist",
-                "ls ~/.config/gh-board | wc -l", "stat ~/.config/gh-board/t.json",
-                "jq . ~/.config/gh-board/t.json"):
+                "stat ~/.config/gh-board/t.json", "jq . ~/.config/gh-board/t.json"):
         expect(_bash(e, cmd) is None, cmd)
 
 
@@ -2057,6 +2210,7 @@ def _(e):
                 "echo x > " + other, "echo x > './.claude/gh-board/m'",
                 "D=~/.config/gh-board; echo x > $D/a.json", "ls ~/.config/gh-board; echo > *.json",
                 "cd ~/.config/gh-board && echo x > a.json", "ls .claude/gh-board; echo x > \"$OUT\"",
+                "cd .claude/gh-board && echo x > m",
                 "ls .claude/gh-board 'unbalanced > x", "sh -c 'echo x > ~/.config/gh-board/t'"):
         r = _bash(e, cmd)
         expect(r and "refused" in r, f"{cmd!r}: {r}")
@@ -2106,7 +2260,7 @@ def _(e):
                 "cat <<\\EOF\n$(rm ~/.config/gh-board/a.json)\nEOF",
                 "cat <<\"EOF\"\n`rm ~/.config/gh-board/a.json`\nEOF",
                 "cat <<EOF > ~/docs/c.md\nplain text about ~/.config/gh-board, no $ HOME\nEOF",
-                "cat <<-'END'\n\tsee .config/gh-board\n\tEND\nls ~/.config/gh-board",
+                "cat <<-'END'\n\tsee .config/gh-board\n\tEND\ncat ~/.config/gh-board/t.json",
                 "tee ~/docs/t <<'EOF'\nx .claude/gh-board\nEOF",
                 "gh-board add --title t --body-file - <<'EOF'\nsee .claude/gh-board\nEOF",
                 "cat <<<'.claude/gh-board' > ~/docs/x"):
@@ -2159,6 +2313,8 @@ def _(e):
            "a non-string command passes (no gh in it)")
     expect(_guard({"tool_name": "Read", "tool_input": {"file_path": "x"}}, e.home, e.dir) is None,
            "Read passes")
+    expect(_guard({"tool_name": "Read", "tool_input": {"file_path": 7}}, e.home, e.dir) is None,
+           "a non-string Read path passes")
 
 
 @test("plugin: manifest, hooks, skill and bin are wired to each other")
@@ -2167,7 +2323,7 @@ def _(e):
     expect(pj["name"] == "gh-board" and re.fullmatch(r"\d+\.\d+\.\d+", pj["version"]), pj)
     hooks = json.load(open(os.path.join(PLUGIN, "hooks", "hooks.json")))["hooks"]
     pre = hooks["PreToolUse"][0]
-    for t in ("Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "mcp__x"):
+    for t in ("Bash", "Edit", "Write", "MultiEdit", "NotebookEdit", "Read", "Grep", "Glob", "mcp__x"):
         expect(re.fullmatch(pre["matcher"], t), f"matcher covers {t}")
     expect(pre["hooks"][0]["command"] == 'python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/guard.py"',
            pre["hooks"][0]["command"])

@@ -232,7 +232,7 @@
 -     if not KEYS <= set(cfg) <= KEYS | OPTIONAL_KEYS:
 +     if not KEYS <= set(cfg):
 
-@ plugin/ghboard/init.py | no terminal to answer: not written
+@ plugin/ghboard/terminal.py | no terminal to answer: not written
 -     except OSError:
 -         return False
 +     except OSError:
@@ -391,8 +391,8 @@
 +             return 0
 
 @ plugin/hooks/hooks.json | plugin: manifest, hooks, skill and bin are wired to each other
--         "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__.*",
-+         "matcher": "Bash|Edit|Write",
+-         "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob|mcp__.*",
++         "matcher": "Bash|Edit|Write|Read|Grep|Glob",
 
 # -- note and done --note-file (0.2.0)
 
@@ -712,3 +712,112 @@
 @ plugin/ghboard/config.py | privacy: allow: a person's entry
 -             if not isinstance(v, str) or not v.strip() or len(v) > most or "\n" in v or "\r" in v:
 +             if not isinstance(v, str) or len(v) > most:
+
+# ---- 0.4.0: a session reads only its own board (guard), --override on another repo's board
+# needs a person, the Project must be linked to the config's repo (reads and init)
+
+@ plugin/scripts/guard.py | guard: a session reads only its own board
+-     if sub == "list":
++     if False:
+
+@ plugin/scripts/guard.py | guard: a session reads only its own board
+-     if len(owners) != 1 or not owners[0]:
++     if not owners or not owners[0]:
+
+@ plugin/scripts/guard.py | guard: a session reads only its own board
+-     if len(rest) != 2 or not re.fullmatch(r"[0-9]+", rest[1]):
++     if len(rest) < 2 or not re.fullmatch(r"[0-9]+", rest[1]):
+
+@ plugin/scripts/guard.py | guard: a session reads only its own board
+-     if number != cfg["number"] or owner.lower() not in ("@me", cfg["owner"].lower()):
++     if owner.lower() not in ("@me", cfg["owner"].lower()):
+
+@ plugin/scripts/guard.py | guard: a session reads only its own board
+-     if number != cfg["number"] or owner.lower() not in ("@me", cfg["owner"].lower()):
++     if number != cfg["number"]:
+
+@ plugin/scripts/guard.py | guard: a session reads only its own board
+-                 r = _project_read_problem(sub, words[2:], own)
++                 r = None
+
+@ plugin/scripts/guard.py | guard: a session reads only its own board
+-         elif w == "--owner":
+-             owners.append(args[i + 1] if i + 1 < len(args) else "")
+-             i += 1
++         elif w == "--owner":
++             owners.append(args[i + 1] if i + 1 < len(args) else "x")
++             i += 1
+
+@ plugin/scripts/guard.py | guard: a path into gh-board's configs but this folder's board config
+-         if _inside(real, cfgdir) and real != own.config_path():
++         if False:
+
+@ plugin/scripts/guard.py | guard: a path into gh-board's configs but this folder's board config
+-                 if _inside(rp, cfgdir) and rp != own.config_path():
++                 if False:
+
+@ plugin/scripts/guard.py | guard: a path into gh-board's configs but this folder's board config
+-             if hit and not reals:
++             if False:
+
+@ plugin/scripts/guard.py | guard: a path into gh-board's configs but this folder's board config
+-             if hit or ".config" in w or "gh-board" in w:
++             if hit:
+
+@ plugin/scripts/guard.py | guard: a path into gh-board's configs but this folder's board config
+-                 if hit:
+-                     return f"{word}: a relative path after cd, into gh-board's configs"
++                 if False:
++                     return f"{word}: a relative path after cd, into gh-board's configs"
+
+@ plugin/scripts/guard.py | guard: a path into gh-board's configs but this folder's board config
+-     cands = [word] + ([word.split("=", 1)[1]] if "=" in word else [])
++     cands = [word]
+
+@ plugin/scripts/guard.py | guard: a path into gh-board's configs but this folder's board config
+-             r = _config_path_problem(w, cwd, has_cd, own)
++             r = None
+
+@ plugin/scripts/guard.py | guard: a path into gh-board's configs but this folder's board config
+-         return check_read(tool, ti, project_dir)
++         return None
+
+@ plugin/scripts/guard.py | guard: a path into gh-board's configs but this folder's board config
+-     path = tool_input.get("file_path") if tool == "Read" else tool_input.get("path")
++     path = tool_input.get("file_path")
+
+@ plugin/scripts/guard.py | guard: a path into gh-board's configs but this folder's board config
+-         return os.path.realpath(os.path.join(guarded_dirs(None)[0], name + ".json"))
++         return os.path.realpath(guarded_dirs(None)[0])
+
+@ plugin/hooks/hooks.json | plugin: manifest, hooks, skill and bin are wired
+-         "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|Read|Grep|Glob|mcp__.*",
++         "matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit|mcp__.*",
+
+@ plugin/ghboard/config.py | scope: --override on another repo's board needs
+-     if not confirm(f"Board {board} is bound to repo {cfg['repo']}; this folder is {here}. "
++     if False and not confirm(f"Board {board} is bound to repo {cfg['repo']}; this folder is {here}. "
+
+@ plugin/ghboard/board.py | project check: a Project not linked
+-         unlinked = link_problem(p, c["repo"], c["number"])
++         unlinked = None
+
+@ plugin/ghboard/board.py | project check: a Project not linked
+-     if repo.lower() not in names:
++     if False:
+
+@ plugin/ghboard/board.py | project check: a Project not linked
+-     if r["totalCount"] > len(nodes):
++     if False:
+
+@ plugin/ghboard/board.py | project check: linked repositories missing or malformed
+-     if not isinstance(nodes, list) or not isinstance(r.get("totalCount"), int):
++     if not isinstance(nodes, list):
+
+@ plugin/ghboard/init.py | init: a Project not linked to this repo
+-     if unlinked:
++     if False:
+
+@ plugin/scripts/guard.py | guard: a path into gh-board's configs but this folder's board config
+-     if tool == "Glob" and isinstance(pattern, str) and pattern:
++     if False:

@@ -4,19 +4,21 @@ by accident; it does not stop one that sets out to (it could fake a terminal, or
 by hand): the never list, the project check and the repo scope still apply to every command.
 
 It only reads GitHub. It refuses a public Project, one on the never list, a config that already
-exists, and a Project whose fields are not exactly: Status (single select with the options
-Todo, In Progress, Done), ID (number), Order (number).
+exists, a Project that is not linked to the repo on GitHub (so a repo is never bound to another
+repo's board), and a Project whose fields are not exactly: Status (single select with the
+options Todo, In Progress, Done), ID (number), Order (number).
 """
 
 import json
 import os
 
 from . import config, gh
-from .board import PUBLIC_STOP
+from .terminal import confirm
+from .board import PUBLIC_STOP, link_problem
 from .errors import ConfigError, GhError, Refused, SafeguardStop, UsageError
 
 INIT_READ = """query InitRead($number:Int!){viewer{login projectV2(number:$number){
- id number title public closed
+ id number title public closed repositories(first:100){totalCount nodes{nameWithOwner}}
  fields(first:50){pageInfo{hasNextPage} nodes{__typename
   ... on ProjectV2Field{id name dataType}
   ... on ProjectV2SingleSelectField{id name dataType options{id name}}}}}}}"""
@@ -48,6 +50,9 @@ def build(board, number, repo):
         raise SafeguardStop(PUBLIC_STOP)
     if p.get("number") != number:
         raise SafeguardStop(f"STOP: asked for Project {number}, GitHub answered {p.get('number')}")
+    unlinked = link_problem(p, repo, number)
+    if unlinked:
+        raise Refused(f"{unlinked} (Project {number} is {p.get('title')!r})")
     f = p.get("fields") or {}
     if (f.get("pageInfo") or {}).get("hasNextPage"):
         raise Refused("the Project has over 50 fields: gh-board cannot read them all safely")
@@ -78,25 +83,6 @@ def build(board, number, repo):
     }
     config.validate(cfg, board)
     return path, cfg
-
-
-def confirm(prompt):
-    """A y/N answer typed on the terminal; no terminal: no."""
-    try:
-        fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY)
-    except OSError:
-        return False
-    try:
-        os.write(fd, prompt.encode())
-        answer = b""
-        while not answer.endswith(b"\n") and len(answer) < 100:
-            chunk = os.read(fd, 100)
-            if not chunk:
-                break
-            answer += chunk
-    finally:
-        os.close(fd)
-    return answer.decode("utf-8", "replace").strip().lower() in ("y", "yes")
 
 
 def write(path, cfg):

@@ -2,7 +2,7 @@
 
 A config binds a board to one repo ("repo": "Owner/Name"). A command works on the board bound
 to the git repo of the current folder (its "origin" remote); naming another board is refused
-unless --override is given (and logged).
+unless --override is given and a person types "y" on the terminal (logged).
 
   {"owner": "Login", "number": 3, "title": "Project title", "repo": "Login/Repo",
    "project": "PVT_…",
@@ -24,6 +24,7 @@ import subprocess
 from pathlib import Path
 
 from .errors import ConfigError, SafeguardStop
+from .terminal import confirm
 
 STATUSES = ("Todo", "In Progress", "Done")
 BOARD_NAME = re.compile(r"^(?!never$)[a-z0-9][a-z0-9-]{0,39}$")   # never.json is the never list
@@ -225,4 +226,10 @@ def pick(board, override, cwd=None):
     if not override:
         raise SafeguardStop(f"STOP: board {board} is bound to repo {cfg['repo']}, but this "
                             f"folder is {here}: run it in that repo")
+    # A session reads and writes only its own repo's board: --override here needs a person.
+    if not confirm(f"Board {board} is bound to repo {cfg['repo']}; this folder is {here}. "
+                   "Use it anyway (--override, logged)? [y/N] "):
+        raise SafeguardStop(f"STOP: board {board} is bound to repo {cfg['repo']}, but this "
+                            f"folder is {here}: --override on another repo's board needs a "
+                            "person (a \"y\" typed on the terminal); none was typed")
     return board, cfg, f"repo scope overridden: board {board} ({cfg['repo']}) from {here}"

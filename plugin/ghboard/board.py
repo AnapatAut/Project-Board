@@ -1,7 +1,8 @@
 """Reading a board, with the project check on every read and the item check before every write.
 
 Project check (every GitHub answer): the viewer is the config's owner, and viewer.projectV2
-(number) has the config's id, number and title, and is not public. Item check: the item's
+(number) has the config's id, number and title, is not public, and is linked to the config's
+repo on GitHub (so a config cannot bind a repo to another repo's board). Item check: the item's
 project is the config's Project, it is a draft item, not archived. Fields are read by their
 ids from the config, never by name.
 """
@@ -13,7 +14,8 @@ import re
 
 from .errors import BoardError, GhError, SafeguardStop, UsageError
 
-_PROJECT = "id number title public closed viewerCanUpdate"
+_PROJECT = ("id number title public closed viewerCanUpdate "
+            "repositories(first:100){totalCount nodes{nameWithOwner}}")
 
 _ITEM = """id type isArchived createdAt project{id}
 content{__typename ... on DraftIssue{id title body}}
@@ -32,6 +34,24 @@ ITEM_READ = f"""query ItemRead($number:Int!,$item:ID!){{viewer{{login
 
 PUBLIC_STOP = "STOP: the Project is public; every draft is exposed"
 PAGE_TRIES = 3
+
+
+def link_problem(p, repo, number):
+    """Why Project `p` (a GitHub answer with repositories) is not linked to `repo`, or None."""
+    r = p.get("repositories")
+    nodes = r.get("nodes") if isinstance(r, dict) else None
+    if not isinstance(nodes, list) or not isinstance(r.get("totalCount"), int):
+        return f"GitHub gave no linked repositories for Project {number}"
+    if r["totalCount"] > len(nodes):
+        return (f"Project {number} is linked to {r['totalCount']} repositories, more than gh-board "
+                "reads: it cannot check the link to this repo")
+    names = {n.get("nameWithOwner", "").lower() for n in nodes if isinstance(n, dict)
+             and isinstance(n.get("nameWithOwner"), str)}
+    if repo.lower() not in names:
+        return (f"Project {number} is not linked to repo {repo} on GitHub: link it there "
+                "(the Project's settings, or the repo's Projects tab), or this is the wrong "
+                "Project for this repo")
+    return None
 
 
 @dataclass
@@ -81,6 +101,9 @@ class Board:
                 f"STOP: Project {c['number']} is not the configured one",
                 f"configured: id {want[0]}, number {want[1]}, title {want[2]!r}\n"
                 f"on GitHub:  id {got[0]}, number {got[1]}, title {got[2]!r}")
+        unlinked = link_problem(p, c["repo"], c["number"])
+        if unlinked:
+            raise SafeguardStop("STOP: " + unlinked)
         if for_write:
             if p.get("closed") is not False:
                 raise SafeguardStop("STOP: the Project is closed: no writes")

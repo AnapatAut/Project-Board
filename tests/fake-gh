@@ -2,6 +2,8 @@
 """A fake `gh` for the tests: answers gh-board's GraphQL calls from a JSON board state on disk,
 so no test ever reaches GitHub. Put a link named `gh` to it first on PATH.
 
+  A project's "repos" (a list of "Owner/Name") are the repositories it is linked to.
+
   The state: ../state.json next to the folder of the `gh` link (gh-board passes gh only an
   allowlist of environment variables, so the fake cannot be told by one). It holds projects,
   items, faults and "delay" (seconds to sleep before each answer, outside the lock: races);
@@ -115,8 +117,11 @@ def item_node(p, it, fv_first):
 
 
 def project_head(p):
+    repos = p.get("repos", [])
     return {"id": p["id"], "number": p["number"], "title": p["title"], "public": p.get("public", False),
-            "closed": p.get("closed", False), "viewerCanUpdate": p.get("viewerCanUpdate", True)}
+            "closed": p.get("closed", False), "viewerCanUpdate": p.get("viewerCanUpdate", True),
+            "repositories": {"totalCount": len(repos),
+                             "nodes": [{"nameWithOwner": r} for r in repos[:100]]}}
 
 
 def viewer_project(st, number):

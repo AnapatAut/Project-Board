@@ -36,7 +36,7 @@ def parser():
                         help="this session's name, for the Owner check")
     common.add_argument("--override", action="store_true",
                         help="a person only, never a session: pass the owner check and the repo "
-                             "scope (logged)")
+                             "scope (another repo's board: asks y on the terminal) (logged)")
 
     p = _Parser(prog="gh-board", description="Safe steps for planning boards (GitHub Projects).")
     p.add_argument("--version", action="store_true", help="print the version")

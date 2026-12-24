@@ -2,17 +2,24 @@
 
   PreToolUse (no argument): reads the tool call (JSON on stdin) and refuses, with a reason:
     - Bash: `gh api graphql` (any), `gh api` on a projectsV2 path, a GitHub GraphQL URL (curl
-      and the like), and `gh project` with any subcommand but list, view, item-list, field-list;
+      and the like), and `gh project` but view, item-list, field-list of this folder's board
+      (its number, with --owner @me or the board's owner; `gh project list` shows every board);
       a command naming gh-board's configs (~/.config/gh-board) or this folder's install
-      (.claude/gh-board) unless every part of it only reads (cat, ls, head, ...); a redirect
+      (.claude/gh-board) unless every part of it only reads (cat, ls, head, ...); a path into
+      the configs but this folder's board config (another board's config, never.json, the
+      folder itself, a glob or a variable that may reach them, a relative path after cd); a redirect
       into either (or, in a command that names them, one whose target it cannot tell: a
       variable, a glob, a relative path after cd). Heredoc text is checked by what reads it:
       a shell runs it (checked as commands), a reading command (cat, ...) or tee takes it as
       data (not checked, unless unquoted with $( or `), anything else as commands;
     - Edit, Write, MultiEdit, NotebookEdit: a file in either of those folders;
+    - Read, Grep, Glob: a path into the configs but this folder's board config;
     - an MCP tool whose name says it changes a Project (e.g. a project item update).
     Anything else is left to the normal permission flow (this hook never allows).
   --session-start: prints the one line every session in the folder starts with.
+
+"This folder's board" is the board whose config is bound to the folder's repo (its origin), as
+gh-board picks it. A session reads only that board: not another repo's.
 
 It stops accidents, not a session that sets out to go around it: commands are matched as text.
 The board itself is written only by gh-board (gh-board's own gh calls are not tool calls).
@@ -20,20 +27,26 @@ Exit 0 always; a refusal is JSON on stdout. If the guard itself breaks, it refus
 that mentions gh, and lets the rest through (a broken guard must not stop all work).
 """
 
+import glob
 import json
 import os
 import re
 import shlex
 import sys
 
+_PLUGIN = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
 READ_ONLY_PROJECT = {"list", "view", "item-list", "field-list"}
+OWN_BOARD_READS = {"view", "item-list", "field-list"}   # of this folder's board only
+READ_TOOLS = {"Read", "Grep", "Glob"}
 READ_ONLY_COMMANDS = {"cat", "ls", "head", "tail", "stat", "wc", "less", "more", "grep", "file",
                       "sha256sum", "diff", "jq", "gh-board", "realpath", "readlink", "test",
                       "[", "echo", "printf", "true", "cd"}
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit"}
 SESSION_LINE = ("This folder's planning board is kept with gh-board (command `gh-board`; read the "
                 "skill gh-board before you touch the board). Never write the board with raw "
-                "`gh project` or `gh api graphql`: the gh-board guard refuses them.")
+                "`gh project` or `gh api graphql`: the gh-board guard refuses them. Read only "
+                "this folder's board, never another repo's.")
 
 _GRAPHQL_URL = re.compile(r"api\.github\.com/graphql|/api/graphql\b", re.I)
 _SEPARATORS = re.compile(r"\|\||&&|[;|&\n]|\$\(|`|\(|\)")
@@ -63,6 +76,117 @@ def guarded_dirs(project_dir):
 
 def _inside(path, d):
     return path == d or path.startswith(d.rstrip("/") + "/")
+
+
+class Own:
+    """This folder's board, looked up once per call and only when needed."""
+
+    def __init__(self, project_dir):
+        self.project_dir = project_dir
+        self._done = False
+        self.name = self.cfg = self.why = None
+
+    def get(self):
+        """(board name, config) or (None, None) with self.why set."""
+        if not self._done:
+            self._done = True
+            if _PLUGIN not in sys.path:
+                sys.path.insert(0, _PLUGIN)
+            from ghboard import config
+            from ghboard.errors import BoardError
+            try:
+                self.name, self.cfg, _ = config.pick(None, False, cwd=self.project_dir)
+            except BoardError as e:
+                self.why = e.message
+        return self.name, self.cfg
+
+    def config_path(self):
+        name, _ = self.get()
+        if name is None:
+            return None
+        return os.path.realpath(os.path.join(guarded_dirs(None)[0], name + ".json"))
+
+    def because(self):
+        return f" (this folder has no board: {self.why})" if self.why else ""
+
+
+def _config_path_problem(word, cwd, has_cd, own):
+    """Why `word`, as a path, reaches gh-board's configs other than this folder's board config;
+    None if it does not."""
+    cfgdir = guarded_dirs(None)[0]
+    names = (".config/gh-board", cfgdir)
+    cands = [word] + ([word.split("=", 1)[1]] if "=" in word else [])
+    for w in cands:
+        hit = any(n in w for n in names)
+        if re.search(r"[$`]", w):
+            if hit or ".config" in w or "gh-board" in w:
+                return f"{word}: a variable the guard cannot tell may reach gh-board's configs"
+            continue
+        path = os.path.expanduser(w)
+        if not os.path.isabs(path):
+            if has_cd:
+                if hit:
+                    return f"{word}: a relative path after cd, into gh-board's configs"
+                continue
+            path = os.path.join(cwd, path)
+        if re.search(r"[*?\[]", path):
+            reals = [os.path.realpath(p) for p in glob.glob(path)]
+            if hit and not reals:
+                return f"{word}: a glob into gh-board's configs"
+            for rp in reals:
+                if _inside(rp, cfgdir) and rp != own.config_path():
+                    return f"{word}: a glob that reaches another board's config"
+            continue
+        real = os.path.realpath(path)
+        if _inside(real, cfgdir) and real != own.config_path():
+            return f"{word}: not this folder's board config{own.because()}"
+    return None
+
+
+def _owner_and_args(args):
+    """(owners given with --owner, the other non-option words) of `gh project ...` args."""
+    owners, rest, i = [], [], 0
+    while i < len(args):
+        w = args[i]
+        if w == "--":
+            rest.extend(args[i + 1:])
+            break
+        if w.startswith("--owner="):
+            owners.append(w.split("=", 1)[1])
+        elif w == "--owner":
+            owners.append(args[i + 1] if i + 1 < len(args) else "")
+            i += 1
+        elif w.startswith("-"):
+            if "=" not in w and w in ("-R", "--repo", "--format", "-q", "--jq", "-t",
+                                      "--template", "-L", "--limit"):
+                i += 1  # the option's value: not a positional word
+        else:
+            rest.append(w)
+        i += 1
+    return owners, rest
+
+
+def _project_read_problem(sub, args, own):
+    """Why a read-only `gh project` call is refused (it may show another board), or None."""
+    if sub == "list":
+        return ("`gh project list` is refused here: it shows every board; use gh-board list "
+                "(this folder's board)")
+    owners, rest = _owner_and_args(args)
+    if len(owners) != 1 or not owners[0]:
+        return (f"`gh project {sub}` needs exactly one --owner here (@me or the board's owner), "
+                "so the guard can tell whose board it is; or use gh-board list/show")
+    if len(rest) != 2 or not re.fullmatch(r"[0-9]+", rest[1]):
+        return f"`gh project {sub}` needs the board's number here; or use gh-board list/show"
+    name, cfg = own.get()
+    if cfg is None:
+        return (f"`gh project {sub}` is refused here: this folder reads only its own board"
+                f"{own.because()}")
+    owner, number = owners[0], int(rest[1])
+    if number != cfg["number"] or owner.lower() not in ("@me", cfg["owner"].lower()):
+        return (f"`gh project {sub} {number} --owner {owner}` is refused here: this folder reads "
+                f"only its own board (board {name}: Project {cfg['number']} of {cfg['owner']}), "
+                "never another repo's")
+    return None
 
 
 def _words(part):
@@ -226,7 +350,8 @@ def _redirect_problem(target, cwd, guarded, has_cd, names_it):
     return None
 
 
-def check_bash(cmd, project_dir, depth=0, cwd=None):
+def check_bash(cmd, project_dir, depth=0, cwd=None, own=None):
+    own = own or Own(project_dir)
     if depth > 3:
         return "a command nested too deep to check is refused"
     if _GRAPHQL_URL.search(cmd):
@@ -260,7 +385,7 @@ def check_bash(cmd, project_dir, depth=0, cwd=None):
         prog = os.path.basename(words[0]) if words else ""
         if prog in _DATA_READERS and (quoted or not re.search(r"\$\(|`", text)):
             continue  # data: cat, tee and the like take it as text
-        r = check_bash(text, project_dir, depth + 1, cwd)
+        r = check_bash(text, project_dir, depth + 1, cwd, own)
         if r:
             return r
         if prog not in _SHELLS and any(n in text for n in names):
@@ -274,11 +399,11 @@ def check_bash(cmd, project_dir, depth=0, cwd=None):
         if prog in _SHELLS and "-c" in words[1:]:
             i = words.index("-c")
             if i + 1 < len(words):
-                r = check_bash(words[i + 1], project_dir, depth + 1, cwd)
+                r = check_bash(words[i + 1], project_dir, depth + 1, cwd, own)
                 if r:
                     return r
         if prog == "eval":
-            r = check_bash(" ".join(words[1:]), project_dir, depth + 1, cwd)
+            r = check_bash(" ".join(words[1:]), project_dir, depth + 1, cwd, own)
             if r:
                 return r
         if prog == "gh" and len(words) > 1:
@@ -286,8 +411,11 @@ def check_bash(cmd, project_dir, depth=0, cwd=None):
                 sub = _project_subcommand(words[2:])
                 if sub not in READ_ONLY_PROJECT:
                     return (f"`gh project {sub or '(no subcommand)'}` is refused here: write the "
-                            "board with gh-board (only gh project list, view, item-list, "
-                            "field-list may run)")
+                            "board with gh-board (only gh project view, item-list, "
+                            "field-list of this folder's board may run)")
+                r = _project_read_problem(sub, words[2:], own)
+                if r:
+                    return r
             if words[1] == "api":
                 rest = " ".join(words[2:])
                 if re.search(r"\bgraphql\b", rest, re.I):
@@ -295,10 +423,36 @@ def check_bash(cmd, project_dir, depth=0, cwd=None):
                             "gh-board (gh-board show and list read the board)")
                 if re.search(r"projectsv2", rest, re.I):
                     return "`gh api` on a projectsV2 path is refused here: use gh-board"
+        for w in words:
+            r = _config_path_problem(w, cwd, has_cd, own)
+            if r:
+                return (f"a path into gh-board's configs is refused here ({r}): this folder "
+                        "reads only its own board's config")
         if names_it and any(n in part for n in names) and prog not in READ_ONLY_COMMANDS:
             return (f"`{prog}` in a command that names gh-board's configs or install is "
                     "refused: only reading commands may name them; they change only through "
                     "gh-board init and the installer")
+    return None
+
+
+def check_read(tool, tool_input, project_dir):
+    """Read, Grep, Glob: a path into the configs but this folder's board config is refused."""
+    path = tool_input.get("file_path") if tool == "Read" else tool_input.get("path")
+    base = project_dir or os.getcwd()
+    if not isinstance(path, str) or not path:
+        path = None
+    words = [path] if path else []
+    pattern = tool_input.get("pattern")
+    if tool == "Glob" and isinstance(pattern, str) and pattern:
+        # Glob's pattern is a path too: under `path` (or the folder), or absolute itself.
+        words.append(pattern if pattern.startswith(("/", "~")) else
+                     os.path.join(os.path.expanduser(path or base), pattern))
+    own = Own(project_dir)
+    for w in words:
+        r = _config_path_problem(w, base, False, own)
+        if r:
+            return (f"{tool} of {r}: this folder reads only its own board's config, never "
+                    "another repo's board")
     return None
 
 
@@ -333,6 +487,8 @@ def check(event, project_dir):
         return check_bash(cmd, project_dir, cwd=cwd) if isinstance(cmd, str) else None
     if tool in EDIT_TOOLS:
         return check_edit(ti, project_dir)
+    if tool in READ_TOOLS:
+        return check_read(tool, ti, project_dir)
     if tool.startswith("mcp__") and _MCP_PROJECT_WRITE.search(tool):
         return f"{tool} may change a GitHub Project: write the board with gh-board"
     return None

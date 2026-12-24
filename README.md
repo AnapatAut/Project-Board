@@ -30,16 +30,19 @@ Python 3 (standard library only), calling `gh api graphql` (gh does the login). 
 ## Safeguards (every command; not optional)
 
 1. **Project check** on every answer from GitHub: gh is logged in as the config's owner, and
-   that owner's Project N has the config's id, number and title and is **not public** (a public
-   Project stops every command: `STOP: the Project is public; every draft is exposed`). Writes
-   also need it open and updatable.
+   that owner's Project N has the config's id, number and title, is **not public** (a public
+   Project stops every command: `STOP: the Project is public; every draft is exposed`), and is
+   **linked to the config's repo** on GitHub (so a config cannot bind a repo to another repo's
+   board). Writes also need it open and updatable.
 2. **Item check** before every write: the item (read fresh) belongs to the config's Project, is
    a draft item and is not archived. An item id is global, so a wrong one could reach another
    Project: it is refused (exit 3).
 3. **Owner check**: a write to an item whose Owner line names another session is refused,
    unless `--as` is that session, or `--override` (logged).
 4. **Repo scope**: a board is bound to one repo; gh-board works on the board of the git repo of
-   the current folder. Another board is refused unless `--override` (logged).
+   the current folder. Another board is refused; `--override` lets a person use it only after a
+   `y` typed on the terminal (logged). A session has no terminal, so it reads and writes only
+   its own repo's board.
 5. **Only four mutations exist in the code**: add a draft, set a field, clear a field, update a
    draft's body. Delete, archive and convert cannot be sent.
 6. **Writes are sent once, never retried**, and read back: the result says exactly what landed.
@@ -81,7 +84,13 @@ registered with Claude Code as that folder's own marketplace (local scope); a ma
 lines in the repo's local `.git/info/exclude` (never committed). Nothing else of the project.
 
 The guard (a hook in sessions of that folder) refuses `gh api graphql`, GitHub GraphQL URLs,
-`gh api` on projectsV2, and `gh project` except list, view, item-list and field-list. The board
+`gh api` on projectsV2, and `gh project` except view, item-list and field-list **of this
+folder's board** (its number, with `--owner @me` or the board's owner; `gh project list` shows
+every board, so it is refused too). A session reads only its own board's config: a path into
+`~/.config/gh-board` other than that one file (another board's config, `never.json`, the folder
+itself, or a glob, variable or relative path after `cd` that may reach them) is refused, in Bash
+and in Read, Grep and Glob. This folder's board is the one bound to the folder's repo, as
+gh-board picks it; a folder without one reads none. The board
 configs (`~/.config/gh-board`) and the install (`.claude/gh-board`) change only through
 `gh-board init` and the installer: an edit tool or a non-reading command on them, or a redirect
 into them, is refused. In a command that names them, so is a redirect whose target the guard
@@ -90,7 +99,7 @@ Heredoc text is checked by what reads it: a shell runs it (checked as commands),
 takes it as text. It stops accidents, not a session set on going around it.
 
 If the guard itself fails (it exits with an error, times out, or finds no `python3`), Claude Code
-blocks the call (`"onFailure": "block"` in its hook): Bash, Edit, Write and MCP calls in that
+blocks the call (`"onFailure": "block"` in its hook): Bash, Edit, Write, Read, Grep, Glob and MCP calls in that
 session stop until the cause is fixed. A removed snapshot (after an uninstall, or a second upgrade
 under a session still on the old one) blocks the same way. Then run `/reload-plugins` or start a
 new session.
@@ -125,9 +134,9 @@ rename it).
 4. **Workflows** (Project menu `⋯`, Workflows): turn **off** `Item added to project`. It sets
    Status Todo on each new item and can race `add --status "In Progress"`. The others act only on
    issues and pull requests.
-5. **Link the repo** (Settings, Manage access, or the repo's Projects tab, Link a project). Not
-   needed by gh-board (it binds the board to the repo in the config); it only shows the board in
-   the repo.
+5. **Link the repo** (the repo's Projects tab, Link a project; or the Project's settings).
+   **Needed**: `init` refuses a Project that is not linked to the folder's repo, and every
+   command stops if the link goes. A Project can only be linked to a repo of the same owner.
 6. **The view**, so each item's ID and Order show (the default view hides custom fields):
    - columns, left to right: **Title**, **ID**, **Order**, **Status** (`+` at the right end of
      the column headers adds a field; drag a header to move it). The number GitHub shows left of
@@ -160,7 +169,8 @@ rename it).
 `gh-board init BOARD --number N` reads these ids from GitHub (it only reads), shows the file
 and writes it only after a `y` typed on the terminal (not a pipe: a guard against accidents,
 not against a session that fakes a terminal). It refuses a public Project, one on the
-never list, an existing config, and a Project without exactly: Status (single select: Todo, In
+never list, an existing config, a Project not linked to the repo on GitHub, and a Project
+without exactly: Status (single select: Todo, In
 Progress, Done), ID (number), Order (number). `--print` only shows it; `--repo Owner/Name` if
 the folder's origin is not the repo.
 
@@ -236,6 +246,10 @@ error · 3 safeguard stop · 4 a write whose outcome is unknown: run `gh-board c
   ever ran after, `check` shows it ("Todo but has an Owner line"). Turning that workflow off
   in the Project's settings removes the race.
 - The config, never list, lock and log are found through `$HOME`.
+- Only Projects of the logged-in user: gh-board does not reach an organization's Projects.
+- "Read only your own board" is enforced by the guard (text matching) and by `--override`
+  asking a person; the gh token itself can read every Project of its user. A Grep or Glob over
+  a folder above the configs (e.g. the home folder) is not refused.
 
 ## Tests
 

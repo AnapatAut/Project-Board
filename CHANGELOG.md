@@ -1,5 +1,27 @@
 # Changelog
 
+## 0.4.0
+
+- A session reads only its own repo's board. The guard (in a folder where gh-board is
+  installed):
+  - lets `gh project view`, `item-list` and `field-list` run only for this folder's board (its
+    number, with `--owner @me` or the board's owner). `gh project list` is refused (it shows
+    every board), and so is a call without `--owner`;
+  - refuses a path into `~/.config/gh-board` other than this folder's board config: another
+    board's config, `never.json`, the folder itself, or a glob, variable or relative path after
+    `cd` that may reach them. This covers Bash and now Read, Grep and Glob too (added to the
+    hook's matcher).
+
+  This folder's board is the one bound to its repo, as gh-board picks it; a folder without one
+  reads no board.
+- `--override` on another repo's board needs a person: a `y` typed on the terminal. Without it
+  (a session has no terminal): stop, exit 3, nothing sent.
+- The Project must be linked to the config's repo on GitHub. `init` refuses an unlinked Project
+  (exit 1), and every command stops (exit 3) if the link is missing. Link it from the repo's
+  Projects tab. This stops `init` from binding a repo to another repo's board with the same
+  number.
+- The installer's smoke check lets `gh pr list` through (it was `gh project list`, now refused).
+
 ## 0.3.0
 
 - Privacy scan: before a write, gh-board scans the text the caller gives:

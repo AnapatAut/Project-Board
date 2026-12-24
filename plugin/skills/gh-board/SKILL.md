@@ -9,7 +9,8 @@ The board is a private GitHub Project (v2) of **draft items**, bound to this fol
 Read and write it only with `gh-board` (on your PATH here; if not, use
 `${CLAUDE_PLUGIN_ROOT}/bin/gh-board`). Never write it with raw `gh project` or `gh api graphql`:
 the gh-board guard refuses them. Run gh-board from this repo's folder; elsewhere it stops.
-Never use `--override`: it is for a person, never a session.
+Read only this folder's board: never another repo's board, its config, or `gh project list`
+(the guard refuses them). Never use `--override`: it is for a person, never a session.
 
 ## Rules
 
